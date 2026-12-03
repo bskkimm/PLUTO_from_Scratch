@@ -32,7 +32,7 @@ To run the walkthrough's code without Jupyter, from the repository root run
 uses synthetic data and prints the results in the terminal.
 
 - [Illustrated walkthrough](notebooks/pluto_e2e_walkthrough.ipynb) — model definitions, worked examples, and 12 figures.
-- [Self-contained offline notebook](notebooks/pluto_e2e_walkthrough_offline.ipynb) — the same lesson with embedded images.
+- [Offline-image notebook](notebooks/pluto_e2e_walkthrough_offline.ipynb) — the same lesson with embedded images; its code still requires the installed `pluto` package.
 - [Command guide](COMMAND_GUIDE.md) — training, evaluation, data preparation, and optional features.
 - [Paper-to-code mapping](docs/paper-to-code.md) — implementation details and deviations.
 - [Implementation review](docs/implementation-review.md) — source audit, fixes, and remaining gaps.

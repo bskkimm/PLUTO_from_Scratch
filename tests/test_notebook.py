@@ -1,9 +1,29 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import torch
 from pluto.model import Pluto, PlutoConfig
 from pluto.losses import imitation_loss
 from pluto.synthetic import sample_batch
+
+
+def test_notebook_runner_works_outside_repository(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(root)
+    env["OMP_NUM_THREADS"] = "1"
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts/run_notebook.py")],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert "Notebook executed in a fresh process." in result.stdout
 
 
 def test_notebook_runs_and_matches_package():

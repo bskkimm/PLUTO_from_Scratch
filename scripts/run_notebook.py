@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-notebook = json.loads(Path("notebooks/pluto_e2e_walkthrough.ipynb").read_text())
+root = Path(__file__).resolve().parents[1]
+notebook = json.loads((root / "notebooks/pluto_e2e_walkthrough.ipynb").read_text())
 namespace = {"__name__": "__notebook__"}
 for cell in notebook["cells"]:
     if cell["cell_type"] == "code":

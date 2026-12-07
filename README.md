@@ -25,6 +25,9 @@ displacement error is a smoke-test diagnostic, not a measure of generalization
 or nuPlan planning performance. Use a new output directory for each run, or add
 `--resume` to continue a compatible checkpoint.
 
+Run `python -m pluto.train --help` or `python -m pluto.evaluate --help` to see
+the available command-line options.
+
 ## Notebook and documentation
 
 To run the walkthrough's code without Jupyter, from the repository root run

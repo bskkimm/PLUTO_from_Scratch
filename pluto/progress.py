@@ -1,6 +1,7 @@
 """Timezone-aware progress estimates based on current-session measured work."""
 
 from datetime import timedelta
+import math
 
 
 def estimate_progress(
@@ -17,6 +18,8 @@ def estimate_progress(
         and 0 < session_completed <= completed
         and session_active >= 0
         and previous_active >= 0
+        and math.isfinite(session_active)
+        and math.isfinite(previous_active)
     ):
         raise ValueError("invalid progress or elapsed time")
     if first_started.utcoffset() is None or now.utcoffset() is None:

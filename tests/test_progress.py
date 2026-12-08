@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import pytest
 from pluto.progress import estimate_progress
 
 
@@ -33,3 +34,21 @@ def test_initial_estimate_is_provisional_and_never_negative():
         now=now,
     )
     assert result["provisional"] and result["remaining_seconds"] == 0
+
+
+@pytest.mark.parametrize("field", ["session_active", "previous_active"])
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+def test_nonfinite_elapsed_times_are_rejected(field, value):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    args = dict(
+        completed=1,
+        total=2,
+        session_completed=1,
+        session_active=1.0,
+        previous_active=0.0,
+        first_started=now,
+        now=now,
+    )
+    args[field] = value
+    with pytest.raises(ValueError, match="invalid progress or elapsed time"):
+        estimate_progress(**args)

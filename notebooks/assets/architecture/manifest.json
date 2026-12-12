@@ -144,7 +144,7 @@
     "scripts/render_figures.py": "7ff6ea136dbb88b2e99f4c06078596393360e5f26ea093403f9e2aa9be07d411",
     "pluto/data.py": "4237652084515870690c699e5aad7b7c90d036da2c1d6207dbd3134dd5d555fe",
     "pluto/planner.py": "5134461a57a85edeea8bfab946736a0dab1a38d3122ac629487f710e55c58d91",
-    "pluto/train.py": "7e19fa0dd306908632db5de32a74d1814088a16b7900cfc93e7932656be9fb90",
+    "pluto/train.py": "e5bbbb9d21efacaa536af074487763ad0bfed6d9018479fd394c1acdc86ca7a8",
     "pluto/recipes.py": "104b59bfe11adb755f48a48524c222f7efe9d3a49b91e78527ec439f707871ee",
     "notebooks/assets/illustrations/pluto-scene-to-plan.png": "5cbb03005d2bd2e6dcd68026fb336c5d416a5f35945fbeb8e134a7af6f7089b4",
     "notebooks/assets/illustrations/provenance.json": "79079df93a8dc20c8de30949beff5712b16b2015bb59d5e0f31605b833f3733f"

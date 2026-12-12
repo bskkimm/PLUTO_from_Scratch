@@ -2,23 +2,25 @@
 
 import argparse
 import hashlib
+import json
+import os
+import platform
+import time
+import uuid
 from dataclasses import asdict
 from datetime import datetime
-import json
 from itertools import islice
-import os
 from pathlib import Path
-import time
-import platform
-import uuid
+
 import torch
-from .model import Pluto
-from .recipes import get_recipe, make_optimizer, make_scheduler
-from .dataset import BatchManifest
-from .costmap import signed_distance_field
+
 from .augmentation import make_causal_views, mask_agents, perturb_state
+from .costmap import signed_distance_field
+from .dataset import BatchManifest
+from .model import Pluto
 from .objective import contrastive_objective, supervised_objective
 from .progress import estimate_progress
+from .recipes import get_recipe, make_optimizer, make_scheduler
 from .synthetic import sample_batch
 from .tracking import Tracker
 
@@ -58,9 +60,9 @@ def run_training(
     settings = get_recipe(recipe)
     cfg = settings.model
     data = BatchManifest(manifest) if manifest is not None else None
-    if (
-        data is not None
-        and data.provenance.get("kind") == "nuplan-heuristic-single-window-v1"
+    if data is not None and data.provenance.get("kind") in (
+        "nuplan-heuristic-single-window-v1",
+        "compact-nuplan-heuristic-pilot-v1",
     ):
         if data.provenance.get("modes") != cfg.modes:
             raise ValueError("prepared mode count differs from the chosen recipe")

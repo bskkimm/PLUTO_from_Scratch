@@ -40,6 +40,8 @@ def run_training(
     precision="fp32",
     build_sdf=False,
     collision_mode="educational",
+    video_scenes=None,
+    validation_manifest=None,
 ):
     if collision_mode not in ("educational", "released"):
         raise ValueError("collision_mode must be educational or released")
@@ -71,6 +73,36 @@ def run_training(
             and data.provenance["future_samples"] != cfg.future_steps
         ):
             raise ValueError("prepared future horizon differs from the chosen recipe")
+    clips = None
+    video_identity = None
+    if video_scenes is not None:
+        if not tracking_uri or data is None:
+            raise ValueError("videos require MLflow and an explicit training manifest")
+        from .video import load_video_scenes
+
+        train_source = data.provenance.get("source_sha256")
+        if not train_source or data.split != "train":
+            raise ValueError("videos require a training split with source identity")
+        clips = load_video_scenes(video_scenes, train_source, cfg.future_steps)
+        video_identity = {
+            "manifest_sha256": hashlib.sha256(
+                Path(video_scenes).read_bytes()
+            ).hexdigest(),
+            "clips": {name: clip.identity for name, clip, _ in clips},
+        }
+    validation = None
+    validation_identity = None
+    if validation_manifest is not None:
+        if data is None or data.split != "train":
+            raise ValueError("validation requires an explicit training manifest")
+        validation = BatchManifest(validation_manifest)
+        train_source = data.provenance.get("source_sha256")
+        val_source = validation.provenance.get("source_sha256")
+        if validation.split != "validation" or not train_source or not val_source:
+            raise ValueError("training and validation need split and source identity")
+        if train_source == val_source:
+            raise ValueError("training and validation sources overlap")
+        validation_identity = validation.identity
     dataset_id = (
         {"manifest_sha256": data.identity, "split": data.split}
         if data
@@ -95,6 +127,8 @@ def run_training(
         "collision_mode": collision_mode,
         "cil": cil,
         "tracking_uri": tracking_uri,
+        "video_identity": video_identity,
+        "validation_identity": validation_identity,
     }
     implementation_files = (
         "train.py",
@@ -106,6 +140,8 @@ def run_training(
         "dataset.py",
         "costmap.py",
         "recipes.py",
+        "video.py",
+        "tracking.py",
     )
     implementation = {
         name: hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest()
@@ -169,184 +205,293 @@ def run_training(
         if data is None
         else None
     )
-    start_time = time.monotonic()
-    limit = min(epochs, stop_after if stop_after is not None else epochs)
-    for epoch in range(start, limit):
-        model.train()
-        epoch_losses = []
-        component_totals = {}
-        batches = (
-            (data[i] for i in range(len(data)))
-            if data is not None
-            else (synthetic_batch,)
+
+    @torch.no_grad()
+    def validate():
+        if validation is None:
+            return None
+        modes = [(module, module.training) for module in model.modules()]
+        cpu_rng = torch.get_rng_state()
+        cuda_rng = (
+            torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
         )
-        iterator = iter(batches)
-        gradient_norms = []
-        while True:
-            group = list(islice(iterator, accumulation_steps))
-            if not group:
-                break
-            group_examples = sum(batch["target"].shape[0] for batch in group)
-            if not group_examples:
-                raise ValueError("empty accumulation group")
-            optimizer.zero_grad()
-            for batch in group:
-                batch = {key: value.to(device) for key, value in batch.items()}
-                if build_sdf:
-                    if (
-                        "sdf" in batch
-                        or "drivable_mask" not in batch
-                        or "obstacle_mask" not in batch
-                    ):
-                        raise ValueError(
-                            "--build-sdf requires masks and no existing sdf"
-                        )
-                    batch["sdf"] = signed_distance_field(
-                        batch["drivable_mask"], batch["obstacle_mask"]
-                    )
-                if batch["target"].shape[1] != cfg.future_steps:
-                    raise ValueError(
-                        "batch target horizon differs from the chosen recipe"
-                    )
-                if collision_mode == "released" and "sdf" not in batch:
-                    raise ValueError(
-                        "released collision mode requires an sdf or --build-sdf"
-                    )
-                amp_dtype = torch.bfloat16 if precision == "bf16" else torch.float16
-                with torch.amp.autocast(
-                    device_type=device, dtype=amp_dtype, enabled=precision != "fp32"
-                ):
-                    if cil:
-                        if data is None:
-                            positive = perturb_state(
-                                batch, torch.randn_like(batch["ego_state"]) * 0.05
-                            )
-                            drop = torch.zeros_like(batch["agent_mask"][..., 0])
-                            drop[:, -1] = True
-                            negative = mask_agents(batch, drop)
-                            contrast_valid = None  # Toy views, not validated causal nuPlan augmentation.
-                        else:
-                            if "interactive" not in batch or "leading" not in batch:
-                                raise ValueError(
-                                    "manifest CIL requires interactive and leading masks"
-                                )
-                            names = (
-                                "insertion_donor_batch",
-                                "insertion_donor_agent",
-                                "insertion_slot",
-                                "insertion_pose",
-                            )
-                            present = [name in batch for name in names]
-                            if any(present) and not all(present):
-                                raise ValueError(
-                                    "all insertion metadata fields are required"
-                                )
-                            insertion = None
-                            if all(present):
-                                insertion = {
-                                    "donor_batch": batch[names[0]],
-                                    "donor_agent": batch[names[1]],
-                                    "destination_slot": batch[names[2]],
-                                    "poses": batch[names[3]],
-                                }
-                            positive, negative, contrast_valid = make_causal_views(
-                                batch,
-                                batch["interactive"],
-                                batch["leading"],
-                                batch.get("traffic_mask"),
-                                batch.get("traffic_replacement"),
-                                insertion,
-                            )
-                        components = contrastive_objective(
-                            model,
-                            batch,
-                            positive,
-                            negative,
-                            sdf=batch.get("sdf"),
-                            contrast_valid=contrast_valid,
-                            collision_mode=collision_mode,
-                        )
-                    else:
-                        components = supervised_objective(
-                            model(batch),
-                            batch,
-                            sdf=batch.get("sdf"),
-                            collision_mode=collision_mode,
-                        )
-                loss = components["total"]
-                if not torch.isfinite(loss):
-                    raise RuntimeError("non-finite loss")
-                scaler.scale(
-                    loss * (batch["target"].shape[0] / group_examples)
-                ).backward()
-                epoch_losses.append(loss.item())
-                for name, value in components.items():
-                    if name != "total":
-                        component_totals[name] = (
-                            component_totals.get(name, 0.0) + value.detach().item()
-                        )
-            scaler.unscale_(optimizer)
-            gradient_norms.append(
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0).item()
+        try:
+            model.eval()
+            total = count = 0
+            for batch in validation:
+                inputs = {key: value.to(device) for key, value in batch.items()}
+                selected = model(inputs)["selected"]
+                mask = inputs["target_mask"].bool()
+                distance = (selected[..., :2] - inputs["target"][..., :2]).norm(dim=-1)
+                total += distance[mask].sum().item()
+                count += mask.sum().item()
+            if not count:
+                raise ValueError("validation has no valid target points")
+            return total / count
+        finally:
+            torch.set_rng_state(cpu_rng)
+            if cuda_rng is not None:
+                torch.cuda.set_rng_state_all(cuda_rng)
+            for module, training in modes:
+                module.training = training
+
+    def log_videos(epoch):
+        if clips:
+            from .video import render_videos
+
+            for path in render_videos(model, clips, out_dir, device, epoch):
+                tracker.client.log_artifact(
+                    tracker.run_id,
+                    str(path),
+                    artifact_path=f"epochs/epoch_{epoch:03}/bev_videos",
+                )
+
+    try:
+        if resume and ckpt.get("video_pending"):
+            log_videos(start)
+            tracker.client.log_metric(
+                tracker.run_id, "train/loss", ckpt["epoch_loss"], step=start
             )
-            old_scale = scaler.get_scale()
-            scaler.step(optimizer)
-            scaler.update()
-            if scaler.get_scale() >= old_scale:
-                optimizer_steps += 1
-        component_totals["gradient_norm"] = (
-            sum(gradient_norms) / len(gradient_norms) * len(epoch_losses)
-        )
-        scheduler.step()
-        state = {
-            "model": model.state_dict(),
-            "implementation_sha256": implementation,
-            "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(),
-            "scaler": scaler.state_dict(),
-            "cuda_rng": torch.cuda.get_rng_state_all() if device == "cuda" else None,
-            "rng": torch.get_rng_state(),
-            "epoch": epoch + 1,
-            "optimizer_steps": optimizer_steps,
-            "config": config,
-            "run_id": run_id,
-            "first_started": first_started.isoformat(),
-            "active_before_checkpoint": previous_active + time.monotonic() - start_time,
-        }
-        temporary = out_dir / "checkpoint.pt.tmp"
-        torch.save(state, temporary)
-        os.replace(temporary, ckpt_path)
-        timing = estimate_progress(
-            epoch + 1,
-            epochs,
-            epoch + 1 - start,
-            time.monotonic() - start_time,
-            previous_active,
-            first_started,
-            datetime.now().astimezone(),
-        )
-        epoch_loss = sum(epoch_losses) / len(epoch_losses)
-        if tracker:
-            tracker.progress(
+            tracker.client.log_metric(
+                tracker.run_id, "train/lr", ckpt["epoch_lr"], step=start
+            )
+            for name, value in ckpt["epoch_components"].items():
+                tracker.client.log_metric(
+                    tracker.run_id, f"train/{name}", value, step=start
+                )
+            if ckpt["validation_ade"] is not None:
+                tracker.client.log_metric(
+                    tracker.run_id,
+                    "validation/selected_ade_m",
+                    ckpt["validation_ade"],
+                    step=start,
+                )
+            tracker.client.set_tag(
+                tracker.run_id, "progress/epoch", f"{start}/{epochs}"
+            )
+            tracker.client.set_tag(tracker.run_id, "progress/provisional", "true")
+            ckpt["video_pending"] = False
+            temporary = out_dir / "checkpoint.pt.tmp"
+            torch.save(ckpt, temporary)
+            os.replace(temporary, ckpt_path)
+
+        start_time = time.monotonic()
+        limit = min(epochs, stop_after if stop_after is not None else epochs)
+        for epoch in range(start, limit):
+            model.train()
+            epoch_losses = []
+            component_totals = {}
+            batches = (
+                (data[i] for i in range(len(data)))
+                if data is not None
+                else (synthetic_batch,)
+            )
+            iterator = iter(batches)
+            gradient_norms = []
+            while True:
+                group = list(islice(iterator, accumulation_steps))
+                if not group:
+                    break
+                group_examples = sum(batch["target"].shape[0] for batch in group)
+                if not group_examples:
+                    raise ValueError("empty accumulation group")
+                optimizer.zero_grad()
+                for batch in group:
+                    batch = {key: value.to(device) for key, value in batch.items()}
+                    if build_sdf:
+                        if (
+                            "sdf" in batch
+                            or "drivable_mask" not in batch
+                            or "obstacle_mask" not in batch
+                        ):
+                            raise ValueError(
+                                "--build-sdf requires masks and no existing sdf"
+                            )
+                        batch["sdf"] = signed_distance_field(
+                            batch["drivable_mask"], batch["obstacle_mask"]
+                        )
+                    if batch["target"].shape[1] != cfg.future_steps:
+                        raise ValueError(
+                            "batch target horizon differs from the chosen recipe"
+                        )
+                    if collision_mode == "released" and "sdf" not in batch:
+                        raise ValueError(
+                            "released collision mode requires an sdf or --build-sdf"
+                        )
+                    amp_dtype = torch.bfloat16 if precision == "bf16" else torch.float16
+                    with torch.amp.autocast(
+                        device_type=device, dtype=amp_dtype, enabled=precision != "fp32"
+                    ):
+                        if cil:
+                            if data is None:
+                                positive = perturb_state(
+                                    batch, torch.randn_like(batch["ego_state"]) * 0.05
+                                )
+                                drop = torch.zeros_like(batch["agent_mask"][..., 0])
+                                drop[:, -1] = True
+                                negative = mask_agents(batch, drop)
+                                contrast_valid = None  # Toy views, not validated causal nuPlan augmentation.
+                            else:
+                                if "interactive" not in batch or "leading" not in batch:
+                                    raise ValueError(
+                                        "manifest CIL requires interactive and leading masks"
+                                    )
+                                names = (
+                                    "insertion_donor_batch",
+                                    "insertion_donor_agent",
+                                    "insertion_slot",
+                                    "insertion_pose",
+                                )
+                                present = [name in batch for name in names]
+                                if any(present) and not all(present):
+                                    raise ValueError(
+                                        "all insertion metadata fields are required"
+                                    )
+                                insertion = None
+                                if all(present):
+                                    insertion = {
+                                        "donor_batch": batch[names[0]],
+                                        "donor_agent": batch[names[1]],
+                                        "destination_slot": batch[names[2]],
+                                        "poses": batch[names[3]],
+                                    }
+                                positive, negative, contrast_valid = make_causal_views(
+                                    batch,
+                                    batch["interactive"],
+                                    batch["leading"],
+                                    batch.get("traffic_mask"),
+                                    batch.get("traffic_replacement"),
+                                    insertion,
+                                )
+                            components = contrastive_objective(
+                                model,
+                                batch,
+                                positive,
+                                negative,
+                                sdf=batch.get("sdf"),
+                                contrast_valid=contrast_valid,
+                                collision_mode=collision_mode,
+                            )
+                        else:
+                            components = supervised_objective(
+                                model(batch),
+                                batch,
+                                sdf=batch.get("sdf"),
+                                collision_mode=collision_mode,
+                            )
+                    loss = components["total"]
+                    if not torch.isfinite(loss):
+                        raise RuntimeError("non-finite loss")
+                    scaler.scale(
+                        loss * (batch["target"].shape[0] / group_examples)
+                    ).backward()
+                    epoch_losses.append(loss.item())
+                    for name, value in components.items():
+                        if name != "total":
+                            component_totals[name] = (
+                                component_totals.get(name, 0.0) + value.detach().item()
+                            )
+                scaler.unscale_(optimizer)
+                gradient_norms.append(
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0).item()
+                )
+                old_scale = scaler.get_scale()
+                scaler.step(optimizer)
+                scaler.update()
+                if scaler.get_scale() >= old_scale:
+                    optimizer_steps += 1
+            component_totals["gradient_norm"] = (
+                sum(gradient_norms) / len(gradient_norms) * len(epoch_losses)
+            )
+            validation_ade = validate()
+            epoch_loss = sum(epoch_losses) / len(epoch_losses)
+            epoch_components = {
+                k: v / len(epoch_losses) for k, v in component_totals.items()
+            }
+            scheduler.step()
+            state = {
+                "model": model.state_dict(),
+                "implementation_sha256": implementation,
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "scaler": scaler.state_dict(),
+                "cuda_rng": torch.cuda.get_rng_state_all()
+                if device == "cuda"
+                else None,
+                "rng": torch.get_rng_state(),
+                "epoch": epoch + 1,
+                "optimizer_steps": optimizer_steps,
+                "config": config,
+                "run_id": run_id,
+                "first_started": first_started.isoformat(),
+                "active_before_checkpoint": previous_active
+                + time.monotonic()
+                - start_time,
+                "video_pending": bool(clips),
+                "validation_ade": validation_ade,
+                "epoch_loss": epoch_loss,
+                "epoch_lr": optimizer.param_groups[0]["lr"],
+                "epoch_components": epoch_components,
+            }
+            temporary = out_dir / "checkpoint.pt.tmp"
+            torch.save(state, temporary)
+            os.replace(temporary, ckpt_path)
+            if clips:
+                log_videos(epoch + 1)
+            timing = estimate_progress(
                 epoch + 1,
                 epochs,
-                epoch_loss,
-                optimizer.param_groups[0]["lr"],
-                timing,
-                {k: v / len(epoch_losses) for k, v in component_totals.items()},
+                epoch + 1 - start,
+                time.monotonic() - start_time,
+                previous_active,
+                first_started,
+                datetime.now().astimezone(),
             )
-        print(
-            json.dumps(
-                {
-                    "epoch": epoch + 1,
-                    "epochs": epochs,
-                    "loss": epoch_loss,
-                    **timing,
-                }
+            if tracker:
+                if validation_ade is not None:
+                    tracker.client.log_metric(
+                        tracker.run_id,
+                        "validation/selected_ade_m",
+                        validation_ade,
+                        step=epoch + 1,
+                    )
+                tracker.progress(
+                    epoch + 1,
+                    epochs,
+                    epoch_loss,
+                    optimizer.param_groups[0]["lr"],
+                    timing,
+                    epoch_components,
+                )
+            if clips:
+                state["video_pending"] = False
+                state["active_before_checkpoint"] = (
+                    previous_active + time.monotonic() - start_time
+                )
+                torch.save(state, temporary)
+                os.replace(temporary, ckpt_path)
+            print(
+                json.dumps(
+                    {
+                        "epoch": epoch + 1,
+                        "epochs": epochs,
+                        "loss": epoch_loss,
+                        **timing,
+                    }
+                )
             )
-        )
-    if tracker and limit == epochs and start < epochs:
-        tracker.finish()
+        if (
+            tracker
+            and limit == epochs
+            and (start < epochs or (resume and ckpt.get("video_pending") is False))
+        ):
+            tracker.finish()
+        elif tracker and limit < epochs:
+            tracker.client.set_terminated(tracker.run_id, status="KILLED")
+    except BaseException:
+        if tracker:
+            tracker.client.set_terminated(tracker.run_id, status="FAILED")
+        raise
     return ckpt_path
 
 
@@ -380,6 +525,14 @@ def main():
     )
     parser.add_argument("--manifest", help="local preprocessed tensor-batch manifest")
     parser.add_argument(
+        "--validation-manifest",
+        help="separate validation manifest with source identity",
+    )
+    parser.add_argument(
+        "--video-scenes",
+        help="three fixed validation clips for per-epoch MLflow BEV videos",
+    )
+    parser.add_argument(
         "--mlflow-uri",
         help="opt-in MLflow tracking URI (e.g. sqlite:///runs/mlflow.db)",
     )
@@ -404,6 +557,8 @@ def main():
         args.precision,
         args.build_sdf,
         args.collision_mode,
+        args.video_scenes,
+        args.validation_manifest,
     )
 
 

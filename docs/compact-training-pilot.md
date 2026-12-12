@@ -1,7 +1,7 @@
 # Compact nuPlan to PLUTO: bounded pilot
 
 The optional bridge reconstructs one verified compact nuPlan log in a temporary
-directory, prepares 1–16 explicitly chosen 5 Hz anchor windows with the existing
+directory, prepares 1–64 explicitly chosen 5 Hz anchor windows with the existing
 heuristic PLUTO feature builder, and publishes a checksum-verified batch manifest.
 It restores once per pilot; it does not read directly from Parquet during training.
 It requires the `plantf` compact-data package, PyArrow, and PLUTO's `nuplan-map`
@@ -50,3 +50,33 @@ A second pilot used two separate training-log windows with four heuristic
 references each. Batch-one FP32 measured 42.8 samples/s median over the same
 small timing scope; BF16's gradient relative error was 1.33 and was rejected.
 These windows are from a different log and are not held-out validation results.
+
+## Per-epoch validation and BEV videos
+
+For a diagnostic run, provide a separately prepared validation manifest and a
+video-scene manifest. Each clip manifest must be a validation split, contain
+its source hash and consecutive 5 Hz timestamps, and must come from a different
+log than the single-log training manifest. These checks do not verify official
+split membership. Each clip must contain 50 frames at 5 Hz, giving a 10-second video. A video-scene JSON file references clip manifests relative to
+itself:
+
+```json
+{"version": 1, "fps": 5, "clips": [
+  {"id": "lane_following", "manifest": "lane_following/manifest.json"},
+  {"id": "turn", "manifest": "turn/manifest.json"},
+  {"id": "lateral_shift", "manifest": "lateral_shift/manifest.json"}
+]}
+```
+
+Install `.[video,tracking]` and FFmpeg with libx264. Pass
+`--validation-manifest /path/to/validation/manifest.json`,
+`--video-scenes /path/to/videos.json`, and `--mlflow-uri sqlite:///runs/mlflow.db`
+to `pluto.train`. The run logs `validation/selected_ade_m` and, for each epoch,
+three MP4 files under `epochs/epoch_NNN/bev_videos`. Videos show the selected
+open-loop trajectory, recorded future and available map/agent features. A lateral
+shift is not automatically a verified lane change. The reference builder and
+validation results are diagnostic rather than official nuPlan scores.
+
+The local two-training/two-validation-window GPU pilot logged all three videos;
+these data are far too small for training a useful model. Build and audit larger,
+separate pools and the official feature/contrastive inputs before a full run.

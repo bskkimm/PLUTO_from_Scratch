@@ -27,8 +27,8 @@ def prepare_compact_pilot(dataset, map_path, output, split, timestamps, modes=12
     timestamps = list(timestamps)
     if split not in ("train", "validation"):
         raise ValueError("split must be train or validation")
-    if not 1 <= len(timestamps) <= 16 or len(set(timestamps)) != len(timestamps):
-        raise ValueError("provide 1–16 unique timestamps")
+    if not 1 <= len(timestamps) <= 64 or len(set(timestamps)) != len(timestamps):
+        raise ValueError("provide 1–64 unique timestamps")
     if output.exists() and any(output.iterdir()):
         raise FileExistsError("refusing nonempty output")
     manifest = json.loads((dataset / "manifest.json").read_text())
@@ -59,7 +59,11 @@ def prepare_compact_pilot(dataset, map_path, output, split, timestamps, modes=12
             batch = record["batches"][0]
             window_provenance.append(record["provenance"])
             entries.append(
-                {"path": f"{directory.name}/{batch['path']}", "sha256": batch["sha256"]}
+                {
+                    "path": f"{directory.name}/{batch['path']}",
+                    "sha256": batch["sha256"],
+                    "timestamp_us": timestamp,
+                }
             )
     result = {
         "format": "pluto-batches-v1",

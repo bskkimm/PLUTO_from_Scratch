@@ -27,6 +27,7 @@ class Tracker:
             )
         else:
             self.client.get_run(run_id)
+            self.client.set_terminated(run_id, status="RUNNING")
         self.run_id = run_id
 
     def progress(self, epoch, total, loss, lr, timing, components):

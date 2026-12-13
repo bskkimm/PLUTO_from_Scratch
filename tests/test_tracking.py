@@ -12,6 +12,12 @@ def test_mlflow_resume_uses_one_run_and_logs_progress(tmp_path):
     first = torch.load(
         run_dir / "checkpoint.pt", map_location="cpu", weights_only=False
     )
+    assert (
+        mlflow.tracking.MlflowClient(tracking_uri=uri)
+        .get_run(first["run_id"])
+        .info.status
+        == "KILLED"
+    )
     run_training(run_dir, epochs=2, seed=42, resume=True, tracking_uri=uri)
     last = torch.load(run_dir / "checkpoint.pt", map_location="cpu", weights_only=False)
     assert first["run_id"] == last["run_id"]

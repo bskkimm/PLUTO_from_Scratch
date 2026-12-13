@@ -20,6 +20,7 @@ from .dataset import BatchManifest
 from .model import Pluto
 from .objective import contrastive_objective, supervised_objective
 from .progress import estimate_progress
+from .provenance import source_identities
 from .recipes import get_recipe, make_optimizer, make_scheduler
 from .synthetic import sample_batch
 from .tracking import Tracker
@@ -42,6 +43,10 @@ def run_training(
     collision_mode="educational",
     video_scenes=None,
     validation_manifest=None,
+    loader_batch_size=1,
+    loader_workers=0,
+    shuffle_data=False,
+    triplet_manifest=None,
 ):
     if collision_mode not in ("educational", "released"):
         raise ValueError("collision_mode must be educational or released")
@@ -55,16 +60,35 @@ def run_training(
         raise ValueError("fp16 training requires CUDA")
     if device == "cuda" and precision == "bf16" and not torch.cuda.is_bf16_supported():
         raise RuntimeError("CUDA bfloat16 is not supported by this device")
-    if accumulation_steps < 1:
-        raise ValueError("accumulation_steps must be positive")
+    if accumulation_steps < 1 or loader_batch_size < 1 or loader_workers < 0:
+        raise ValueError("accumulation, loader batch size and workers must be valid")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     settings = get_recipe(recipe)
     cfg = settings.model
-    data = BatchManifest(manifest) if manifest is not None else None
+    if manifest is not None and triplet_manifest is not None:
+        raise ValueError("choose either a standard or triplet manifest")
+    if triplet_manifest is not None:
+        if not cil:
+            raise ValueError("official triplets require contrastive training")
+        if loader_batch_size != 1 or loader_workers or shuffle_data:
+            raise ValueError(
+                "triplet pilot currently supports sequential batch size one"
+            )
+        from .official_store import TripletDataset
+
+        dataset_format = json.loads(Path(triplet_manifest).read_text()).get("format")
+        if dataset_format not in ("pluto-triplet-v1", "pluto-official-base-v1"):
+            raise ValueError("unsupported official training format")
+        data = TripletDataset(triplet_manifest, expected_format=dataset_format)
+        data.split = data.provenance.get("split")
+    else:
+        data = BatchManifest(manifest) if manifest is not None else None
     if data is not None and data.provenance.get("kind") in (
         "nuplan-heuristic-single-window-v1",
         "compact-nuplan-heuristic-pilot-v1",
+        "compact-nuplan-heuristic-pool-v1",
+        "compact-nuplan-official-feature-v1",
     ):
         if data.provenance.get("modes") != cfg.modes:
             raise ValueError("prepared mode count differs from the chosen recipe")
@@ -80,27 +104,41 @@ def run_training(
             raise ValueError("videos require MLflow and an explicit training manifest")
         from .video import load_video_scenes
 
-        train_source = data.provenance.get("source_sha256")
-        if not train_source or data.split != "train":
+        if data.split != "train":
             raise ValueError("videos require a training split with source identity")
-        clips = load_video_scenes(video_scenes, train_source, cfg.future_steps)
+        train_sources = source_identities(data.provenance)
+        clips = load_video_scenes(video_scenes, train_sources, cfg.future_steps)
         video_identity = {
             "manifest_sha256": hashlib.sha256(
                 Path(video_scenes).read_bytes()
             ).hexdigest(),
             "clips": {name: clip.identity for name, clip, _ in clips},
         }
+    if triplet_manifest and video_scenes:
+        if any(
+            clip.provenance.get("kind") != "compact-nuplan-official-feature-v1"
+            for _, clip, _ in clips
+        ):
+            raise ValueError(
+                "official training requires videos prepared with the same official feature builder"
+            )
     validation = None
     validation_identity = None
     if validation_manifest is not None:
         if data is None or data.split != "train":
             raise ValueError("validation requires an explicit training manifest")
         validation = BatchManifest(validation_manifest)
-        train_source = data.provenance.get("source_sha256")
-        val_source = validation.provenance.get("source_sha256")
-        if validation.split != "validation" or not train_source or not val_source:
+        if (
+            triplet_manifest
+            and validation.provenance.get("kind")
+            != "compact-nuplan-official-feature-v1"
+        ):
+            raise ValueError("official training requires official-feature validation")
+        if validation.split != "validation":
             raise ValueError("training and validation need split and source identity")
-        if train_source == val_source:
+        train_sources = source_identities(data.provenance)
+        val_sources = source_identities(validation.provenance)
+        if train_sources & val_sources:
             raise ValueError("training and validation sources overlap")
         validation_identity = validation.identity
     dataset_id = (
@@ -108,6 +146,11 @@ def run_training(
         if data
         else "synthetic-v1"
     )
+    runtime_identity = None
+    if triplet_manifest and data.format == "pluto-official-base-v1":
+        from .runtime_identity import official_runtime_identity
+
+        runtime_identity = official_runtime_identity()
     config = {
         "model": asdict(cfg),
         "epochs": epochs,
@@ -129,7 +172,13 @@ def run_training(
         "tracking_uri": tracking_uri,
         "video_identity": video_identity,
         "validation_identity": validation_identity,
+        "loader_batch_size": loader_batch_size,
+        "loader_workers": loader_workers,
+        "shuffle_data": shuffle_data,
+        "triplet_mode": triplet_manifest is not None,
     }
+    if runtime_identity is not None:
+        config["official_runtime_identity"] = runtime_identity
     implementation_files = (
         "train.py",
         "model.py",
@@ -142,7 +191,14 @@ def run_training(
         "recipes.py",
         "video.py",
         "tracking.py",
+        "provenance.py",
+        "fast_loader.py",
+        "official_store.py",
+        "official_preparation.py",
+        "official_adapter.py",
     )
+    if runtime_identity is not None:
+        implementation_files += ("runtime_identity.py",)
     implementation = {
         name: hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest()
         for name in implementation_files
@@ -281,23 +337,86 @@ def run_training(
             model.train()
             epoch_losses = []
             component_totals = {}
-            batches = (
-                (data[i] for i in range(len(data)))
-                if data is not None
-                else (synthetic_batch,)
-            )
+            if data is not None and (
+                loader_batch_size > 1 or loader_workers or shuffle_data
+            ):
+                from .fast_loader import make_loader
+
+                batches = make_loader(
+                    data,
+                    batch_size=loader_batch_size,
+                    epoch=epoch,
+                    seed=seed,
+                    workers=loader_workers,
+                    shuffle=shuffle_data,
+                )
+            else:
+                batches = (
+                    (data[i] for i in range(len(data)))
+                    if data is not None
+                    else (synthetic_batch,)
+                )
             iterator = iter(batches)
+            entry_index = 0
             gradient_norms = []
             while True:
                 group = list(islice(iterator, accumulation_steps))
                 if not group:
                     break
-                group_examples = sum(batch["target"].shape[0] for batch in group)
+                group_examples = (
+                    len(group)
+                    if triplet_manifest and data.format == "pluto-official-base-v1"
+                    else sum(
+                        batch["orig.target" if triplet_manifest else "target"].shape[0]
+                        for batch in group
+                    )
+                )
                 if not group_examples:
                     raise ValueError("empty accumulation group")
                 optimizer.zero_grad()
                 for batch in group:
+                    if triplet_manifest and data.format == "pluto-official-base-v1":
+                        from src.features.pluto_feature import PlutoFeature
+                        from src.data_augmentation.contrastive_scenario_generator import (
+                            ContrastiveScenarioGenerator,
+                        )
+                        from .official_preparation import (
+                            prepare_official_triplet,
+                            unflatten_official_feature,
+                        )
+
+                        arrays = {
+                            key: value.cpu().numpy() for key, value in batch.items()
+                        }
+                        feature = unflatten_official_feature(arrays, PlutoFeature)
+                        source = data.entries[entry_index][1]
+                        derived = hashlib.sha256(
+                            f"{seed}:{epoch}:{source}".encode()
+                        ).digest()
+                        batch = prepare_official_triplet(
+                            feature,
+                            ContrastiveScenarioGenerator(),
+                            seed=int.from_bytes(derived[:4], "big"),
+                            modes=cfg.modes,
+                            radius=120.0,
+                        )
                     batch = {key: value.to(device) for key, value in batch.items()}
+                    if triplet_manifest:
+                        views = {
+                            prefix: {
+                                key[len(prefix) + 1 :]: value
+                                for key, value in batch.items()
+                                if key.startswith(prefix + ".")
+                            }
+                            for prefix in ("orig", "pos", "neg")
+                        }
+                        positive, negative = views["pos"], views["neg"]
+                        contrast_valid = batch["contrast_valid"]
+                        batch = views["orig"]
+                        if "sdf" in batch:
+                            batch["sdf"] = batch["sdf"].float()
+                        if "sdf" in positive:
+                            positive["sdf"] = positive["sdf"].float()
                     if build_sdf:
                         if (
                             "sdf" in batch
@@ -323,7 +442,9 @@ def run_training(
                         device_type=device, dtype=amp_dtype, enabled=precision != "fp32"
                     ):
                         if cil:
-                            if data is None:
+                            if triplet_manifest:
+                                pass
+                            elif data is None:
                                 positive = perturb_state(
                                     batch, torch.randn_like(batch["ego_state"]) * 0.05
                                 )
@@ -362,6 +483,7 @@ def run_training(
                                     batch.get("traffic_mask"),
                                     batch.get("traffic_replacement"),
                                     insertion,
+                                    positive_removable=batch.get("positive_removable"),
                                 )
                             components = contrastive_objective(
                                 model,
@@ -369,6 +491,9 @@ def run_training(
                                 positive,
                                 negative,
                                 sdf=batch.get("sdf"),
+                                positive_sdf=positive.get("sdf")
+                                if triplet_manifest
+                                else None,
                                 contrast_valid=contrast_valid,
                                 collision_mode=collision_mode,
                             )
@@ -385,6 +510,7 @@ def run_training(
                     scaler.scale(
                         loss * (batch["target"].shape[0] / group_examples)
                     ).backward()
+                    entry_index += 1
                     epoch_losses.append(loss.item())
                     for name, value in components.items():
                         if name != "total":
@@ -525,6 +651,22 @@ def main():
     )
     parser.add_argument("--manifest", help="local preprocessed tensor-batch manifest")
     parser.add_argument(
+        "--triplet-manifest",
+        help="experimental fixed official contrastive triplet manifest",
+    )
+    parser.add_argument(
+        "--loader-batch-size",
+        type=int,
+        default=1,
+        help="prepared manifest entries per batch",
+    )
+    parser.add_argument("--loader-workers", type=int, default=0)
+    parser.add_argument(
+        "--shuffle-data",
+        action="store_true",
+        help="deterministic epoch-seeded training shuffle",
+    )
+    parser.add_argument(
         "--validation-manifest",
         help="separate validation manifest with source identity",
     )
@@ -559,6 +701,10 @@ def main():
         args.collision_mode,
         args.video_scenes,
         args.validation_manifest,
+        args.loader_batch_size,
+        args.loader_workers,
+        args.shuffle_data,
+        args.triplet_manifest,
     )
 
 

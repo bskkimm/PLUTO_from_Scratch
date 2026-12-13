@@ -62,11 +62,41 @@ def contrastive_objective(
     anchor, augmented = model(original), model(positive)
     negative_memory, _ = model.encode_scene(negative)
     negative_hidden = model.projection(negative_memory[:, 0])
-    orig_loss, pos_loss = (
-        imitation_loss(anchor, original),
-        imitation_loss(augmented, positive),
+    # Match released normalization over the combined original + positive valid
+    # points, even when augmentation changes the number of visible agents.
+    from .fast_loader import collate_prepared
+
+    # Padding helpers validate complete scene dictionaries; omit augmentation-only metadata.
+    loss_excluded = {key for key in original if key.startswith("insertion_")}
+    combined_batch = collate_prepared(
+        [
+            {key: value for key, value in original.items() if key not in loss_excluded},
+            {key: value for key, value in positive.items() if key not in loss_excluded},
+        ]
     )
-    supervised = (orig_loss["total"] + pos_loss["total"]) * 0.5
+    outputs = {}
+    for name in ("trajectory", "logits", "prediction", "free"):
+        values = [anchor[name], augmented[name]]
+        if all(value is None for value in values):
+            outputs[name] = None
+            continue
+        if any(value is None for value in values):
+            raise ValueError(
+                "contrastive views must have consistent reference availability"
+            )
+        target_shape = [sum(value.shape[0] for value in values)] + [
+            max(value.shape[d] for value in values) for d in range(1, values[0].ndim)
+        ]
+        padded = values[0].new_zeros(target_shape)
+        offset = 0
+        for value in values:
+            slices = [slice(offset, offset + value.shape[0])] + [
+                slice(0, n) for n in value.shape[1:]
+            ]
+            padded[tuple(slices)] = value
+            offset += value.shape[0]
+        outputs[name] = padded
+    supervised = imitation_loss(outputs, combined_batch)["total"]
     contrast = contrastive_loss(
         anchor["hidden"],
         augmented["hidden"],
@@ -79,12 +109,13 @@ def contrastive_objective(
         traj, mask = _supervised_trajectory(anchor, original)
         plus_traj, plus_mask = _supervised_trajectory(augmented, positive)
         plus_sdf = sdf if positive_sdf is None else positive_sdf
-        auxiliary = (
-            _collision_loss(traj, sdf, resolution, mask, collision_mode)
-            + _collision_loss(
-                plus_traj, plus_sdf, resolution, plus_mask, collision_mode
-            )
-        ) * 0.5
+        auxiliary = _collision_loss(
+            torch.cat((traj, plus_traj), dim=0),
+            torch.cat((sdf, plus_sdf), dim=0),
+            resolution,
+            torch.cat((mask, plus_mask), dim=0),
+            collision_mode,
+        )
     return {
         "total": supervised + contrast + auxiliary,
         "supervised": supervised,

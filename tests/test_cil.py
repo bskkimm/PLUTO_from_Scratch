@@ -226,3 +226,52 @@ def test_insertion_uses_original_donor_when_donor_is_removed_in_its_negative_vie
     assert valid.tolist() == [True, True]
     assert negative["agent_mask"][0, 2].all()
     assert not negative["agent_mask"][1, 1].any()
+
+
+def test_positive_removal_uses_independent_eligibility_mask():
+    from pluto.augmentation import make_causal_views
+    from pluto.synthetic import sample_batch
+
+    batch = sample_batch(1, 4)
+    present = batch["agent_mask"].any(-1)
+    assert present.shape[1] >= 3
+    interactive = torch.zeros_like(present)
+    leading = torch.zeros_like(present)
+    eligible = torch.zeros_like(present)
+    eligible[:, 1] = True
+    positive, _, _ = make_causal_views(
+        batch, interactive, leading, positive_removable=eligible
+    )
+    assert not positive["agent_mask"][:, 1].any()
+    assert torch.equal(positive["agent_mask"][:, 2], batch["agent_mask"][:, 2])
+
+
+def test_cil_supervision_uses_shared_valid_point_denominators():
+    from pluto.fast_loader import collate_prepared
+    from pluto.losses import imitation_loss
+
+    torch.manual_seed(7)
+    config = PlutoConfig(
+        dim=16,
+        heads=4,
+        encoder_layers=1,
+        decoder_layers=1,
+        modes=3,
+        future_steps=4,
+        dropout=0.0,
+        state_dropout=0.0,
+    )
+    model = Pluto(config).eval()
+    original = sample_batch(1, 4, seed=3)
+    positive = {key: value.clone() for key, value in original.items()}
+    positive["agent_target_mask"][:, 0] = False
+    negative = sample_batch(1, 4, seed=4)
+    original_out, positive_out = model(original), model(positive)
+    combined = collate_prepared([original, positive])
+    outputs = {
+        key: torch.cat((original_out[key], positive_out[key]))
+        for key in ("trajectory", "logits", "prediction", "free")
+    }
+    expected = imitation_loss(outputs, combined)["total"]
+    actual = contrastive_objective(model, original, positive, negative)["supervised"]
+    assert torch.allclose(actual, expected)

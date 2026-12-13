@@ -42,6 +42,8 @@ def test_video_manifest_rejects_training_overlap_and_bad_timing(tmp_path):
     path = make_scenes(tmp_path)
     assert len(load_video_scenes(path, "train")) == 3
     with pytest.raises(ValueError, match="separate"):
+        load_video_scenes(path, {"different", "turn"})
+    with pytest.raises(ValueError, match="separate"):
         load_video_scenes(path, "turn")
     record_path = tmp_path / "turn/manifest.json"
     obj = json.loads(record_path.read_text())

@@ -41,6 +41,7 @@ def make_causal_views(
     traffic_mask=None,
     traffic_replacement=None,
     insertion=None,
+    positive_removable=None,
 ):
     """Build views from externally established interaction and traffic labels.
 
@@ -59,7 +60,17 @@ def make_causal_views(
     causal = (interactive | leading) & present
     causal = causal.clone()
     causal[:, 0] = False
-    positive_drop = present & ~causal
+    if positive_removable is None:
+        positive_drop = present & ~causal
+    else:
+        if (
+            positive_removable.shape != present.shape
+            or positive_removable.dtype != torch.bool
+        ):
+            raise ValueError("positive_removable must be boolean [B,A]")
+        if (positive_removable & causal).any():
+            raise ValueError("positive removal cannot remove causal agents")
+        positive_drop = present & positive_removable
     positive_drop[:, 0] = False
     positive = mask_agents(batch, positive_drop)
     negative = mask_agents(batch, causal)

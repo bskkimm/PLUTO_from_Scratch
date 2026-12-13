@@ -444,6 +444,7 @@ def build_pool(
             "unbounded fixed-view official extraction is disabled until full storage and augmentation readiness are verified"
         )
     official_commit = None
+    upstream_identity = None
     if feature_mode in ("official", "official-base"):
         import subprocess
         import importlib.util
@@ -468,6 +469,11 @@ def build_pool(
             ).strip()
         ):
             raise ValueError("official source checkout must be clean and pinned")
+        from .runtime_identity import official_runtime_identity
+
+        upstream_identity = official_runtime_identity()
+        if Path(upstream_identity["official"]["root"]) != official_path:
+            raise ValueError("official augmentation import does not match checkout")
     pool = Path(pool).resolve(strict=True)
     maps = Path(maps).resolve(strict=True)
     splitter = Path(splitter).resolve(strict=True)
@@ -519,6 +525,7 @@ def build_pool(
             "official_preparation.py",
             "official_adapter.py",
             "official_store.py",
+            "runtime_identity.py",
             "data.py",
         )
     }
@@ -542,6 +549,7 @@ def build_pool(
         "cpu_threads": cpu_threads,
         "feature_mode": feature_mode,
         "official_commit": official_commit,
+        "upstream_identity": upstream_identity,
         "code_sha256": code,
     }
     recipe_hash = hashlib.sha256(
@@ -663,6 +671,8 @@ def build_pool(
                     in ("official", "official-base"),
                     "limitations": "fixed offline augmentation views; local model and objective are not official-parity"
                     if feature_mode == "official"
+                    else "official base features with regenerated augmentation; local model and objective are not official-parity"
+                    if feature_mode == "official-base"
                     else "heuristic features; no official builder or causal-view parity",
                 },
             }

@@ -33,6 +33,24 @@ def checkout_identity(module_file, expected_commit=None):
     return {"root": str(root), "commit": commit}
 
 
+def opencv_provider():
+    """Identify the one installed distribution that provides cv2."""
+    installed = {}
+    for name in (
+        "opencv-python",
+        "opencv-python-headless",
+        "opencv-contrib-python",
+        "opencv-contrib-python-headless",
+    ):
+        try:
+            installed[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    if len(installed) != 1:
+        raise ValueError("expected exactly one OpenCV distribution")
+    return installed
+
+
 def official_runtime_identity():
     """Record clean imported upstream and nuPlan checkouts and package versions."""
     modules = (
@@ -60,7 +78,6 @@ def official_runtime_identity():
         "scipy",
         "numba",
         "casadi",
-        "opencv-python-headless",
         "shapely",
         "torch",
     ):
@@ -68,4 +85,5 @@ def official_runtime_identity():
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError as exc:
             raise ValueError(f"missing required dependency metadata: {name}") from exc
+    packages.update(opencv_provider())
     return {"official": identities[0], "nuplan": identities[2], "packages": packages}

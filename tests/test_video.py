@@ -13,19 +13,24 @@ from pluto.video import load_video_scenes, render_videos
 
 def make_scenes(tmp_path):
     clips = []
-    for name in ("lane_following", "turn", "lateral_shift"):
+    for clip_index, name in enumerate(("lane_following", "turn", "lateral_shift")):
         directory = tmp_path / name
         manifest = write_batch_manifest(sample_batch(1, 4), directory, "validation", {})
         payload = json.loads(manifest.read_text())
-        first = directory / "batch.pt"
-        second = directory / "second.pt"
-        shutil.copyfile(first, second)
-        digest = hashlib.sha256(second.read_bytes()).hexdigest()
         stamps = [1000000 + i * 200000 for i in range(50)]
-        payload["batches"] = [
-            {"path": second.name, "sha256": digest, "timestamp_us": stamp}
-            for stamp in stamps
-        ]
+        payload["batches"] = []
+        for i, stamp in enumerate(stamps):
+            frame = sample_batch(1, 4)
+            frame["target"][0, 0, 0] = clip_index * 100 + i
+            file = directory / f"frame-{i}.pt"
+            torch.save(frame, file)
+            payload["batches"].append(
+                {
+                    "path": file.name,
+                    "sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+                    "timestamp_us": stamp,
+                }
+            )
         payload["provenance"] = {
             "source_sha256": name,
             "timestamps_us": stamps,
@@ -170,4 +175,29 @@ def test_video_manifest_rejects_prebatched_frames(tmp_path):
     obj["batches"][0]["sha256"] = hashlib.sha256(batched.read_bytes()).hexdigest()
     record.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="exactly one"):
+        load_video_scenes(path)
+
+
+def test_repeated_tensor_frames_are_rejected(tmp_path):
+    path = make_scenes(tmp_path)
+    record = tmp_path / "turn" / "manifest.json"
+    obj = json.loads(record.read_text())
+    obj["batches"][1]["path"] = obj["batches"][0]["path"]
+    obj["batches"][1]["sha256"] = obj["batches"][0]["sha256"]
+    record.write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="duplicate video frames"):
+        load_video_scenes(path)
+
+
+def test_reencoded_duplicate_scene_is_rejected(tmp_path):
+    path = make_scenes(tmp_path)
+    record = tmp_path / "turn" / "manifest.json"
+    obj = json.loads(record.read_text())
+    original = torch.load(record.parent / obj["batches"][0]["path"], weights_only=True)
+    duplicate = record.parent / "reencoded.pt"
+    torch.save(original, duplicate)
+    obj["batches"][1]["path"] = duplicate.name
+    obj["batches"][1]["sha256"] = hashlib.sha256(duplicate.read_bytes()).hexdigest()
+    record.write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="duplicate video frames"):
         load_video_scenes(path)

@@ -1,6 +1,7 @@
 """Fixed validation scenarios rendered as open-loop BEV videos."""
 
 import json
+import hashlib
 import random
 import re
 import shutil
@@ -26,6 +27,7 @@ def load_video_scenes(path, train_source=None, expected_future=None):
     } or len(clips) != 3:
         raise ValueError("expected the three fixed scenario categories")
     result = []
+    seen_frames = set()
     for clip in clips:
         name = clip["id"]
         if not re.fullmatch(r"[a-z_]+", name):
@@ -47,8 +49,28 @@ def load_video_scenes(path, train_source=None, expected_future=None):
             for entry, window, stamp in zip(raw["batches"], windows, stamps)
         ):
             raise ValueError("video frame identity does not match timestamps")
+        if len({digest for _, digest in data.entries}) != len(data):
+            raise ValueError("duplicate video frames")
         for index in range(len(data)):
             batch = data[index]
+            fingerprint = hashlib.sha256()
+            for key, tensor in sorted(batch.items()):
+                fingerprint.update(key.encode())
+                fingerprint.update(str(tensor.dtype).encode())
+                fingerprint.update(str(tuple(tensor.shape)).encode())
+                fingerprint.update(
+                    tensor.detach()
+                    .cpu()
+                    .contiguous()
+                    .reshape(-1)
+                    .view(torch.uint8)
+                    .numpy()
+                    .tobytes()
+                )
+            identity = fingerprint.digest()
+            if identity in seen_frames:
+                raise ValueError("duplicate video frames")
+            seen_frames.add(identity)
             if batch["target"].ndim != 3 or batch["target"].shape[0] != 1:
                 raise ValueError("each video frame must contain exactly one scene")
             if batch["target_mask"].shape != batch["target"].shape[:2]:

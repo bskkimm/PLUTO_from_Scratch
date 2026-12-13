@@ -202,6 +202,10 @@ objective_source = (
         "",
     )
     .replace("import torch\n", "")
+    .replace(
+        "    from .fast_loader import collate_prepared\n",
+        "    from pluto.fast_loader import collate_prepared\n",
+    )
 )
 code(objective_source, "objective-definitions")
 code(

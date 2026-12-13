@@ -82,7 +82,10 @@ def load_video_scenes(path, train_source=None, expected_future=None):
                 raise ValueError("video target horizon differs from model")
         if not provenance.get("source_sha256"):
             raise ValueError("video clip requires source identity")
-        if train_source and provenance.get("source_sha256") == train_source:
+        training_sources = (
+            {train_source} if isinstance(train_source, str) else (train_source or set())
+        )
+        if provenance.get("source_sha256") in training_sources:
             raise ValueError("training and video clips must use separate logs")
         result.append((name, data, stamps))
     return result

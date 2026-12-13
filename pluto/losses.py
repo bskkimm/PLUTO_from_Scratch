@@ -140,7 +140,12 @@ def imitation_loss(out, batch):
     chosen = traj.reshape(b, r * m, t, 6)[torch.arange(b, device=idx.device), idx]
     reg = masked_smooth_l1(chosen, target, valid & eligible[:, None])
     cls = (
-        F.cross_entropy(logits.reshape(b, -1)[eligible], idx[eligible])
+        F.cross_entropy(
+            logits.masked_fill(~ref_valid[..., None], float("-inf")).reshape(b, -1)[
+                eligible
+            ],
+            idx[eligible],
+        )
         if eligible.any()
         else logits.sum() * 0
     )

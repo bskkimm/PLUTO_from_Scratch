@@ -21,6 +21,7 @@ def read_ego_and_actors(
     radius=120.0,
     max_agents=48,
     max_static=30,
+    include_interaction_labels=False,
 ):
     """Extract actors present now and their nearby history/targets in the ego frame.
 
@@ -155,9 +156,24 @@ def read_ego_and_actors(
         )
         result["agent_target"] = future_target
         result["agent_target_mask"] = valid[:, :, h:]
+    if include_interaction_labels:
+        from .causal_features import interaction_labels
+
+        ego_future = result["target"]
+        ego_heading = torch.atan2(ego_future[..., 3], ego_future[..., 2])
+        result["interaction_label"] = interaction_labels(
+            ego_future[..., :2],
+            ego_heading,
+            position[:, :, history_steps:],
+            heading[:, :, history_steps:],
+            shape[:, :, history_steps:],
+            valid[:, :, history_steps:],
+            ego_future.new_tensor([2.297, 5.176]),
+        )
     result["agent_type"] = torch.tensor(
         [[0] + [_DYNAMIC[value[7]] for _, value in agents]], dtype=torch.long
     )
+    result["static_type"] = torch.zeros(1, 0, dtype=torch.long)
     if statics:
         result["static"] = torch.tensor(
             [[[v[0], v[1], v[2], v[5], v[6]] for v in statics]], dtype=torch.float32

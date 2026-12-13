@@ -51,6 +51,18 @@ def test_actor_selection_uses_present_frame_not_future(tmp_path):
     )
     assert result["agent_target_mask"].all()
     assert result["reference"].shape[1] == 0
+    assert result["static_type"].shape == (1, 0)
+    labeled = read_ego_and_actors(
+        path,
+        center_timestamp=300000,
+        history_steps=3,
+        future_steps=4,
+        include_interaction_labels=True,
+    )
+    assert "interaction_label" not in result
+    assert labeled["interaction_label"].shape == (1, 2)
+    for key in result:
+        assert torch.equal(labeled[key], result[key])
 
 
 def test_current_actor_frame_never_comes_from_future(tmp_path):

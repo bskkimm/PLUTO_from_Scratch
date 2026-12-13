@@ -264,3 +264,19 @@ def test_half_precision_masked_references_remain_finite():
         loss = imitation_loss(out, batch)["total"]
     assert torch.isfinite(out["logits"]).all()
     assert torch.isfinite(loss)
+
+
+def test_classification_ignores_masked_reference_logits():
+    batch = sample_batch(1, 4)
+    batch["reference_mask"][:, 1] = False
+    batch["mode_label"][:] = 0
+    out = {
+        "trajectory": torch.zeros(1, 2, 3, 4, 6),
+        "logits": torch.zeros(1, 2, 3),
+        "free": torch.zeros_like(batch["target"]),
+        "prediction": torch.zeros_like(batch["agent_target"]),
+    }
+    first = imitation_loss(out, batch)["classification"]
+    out["logits"][:, 1] = 100
+    second = imitation_loss(out, batch)["classification"]
+    assert torch.allclose(first, second)

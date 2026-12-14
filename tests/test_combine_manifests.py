@@ -97,3 +97,17 @@ def test_verify_rejects_corrupt_data_without_publishing(tmp_path):
     with pytest.raises(ValueError, match="checksum"):
         combine_official_base([a, b], out, verify=True)
     assert not out.exists()
+
+
+def test_combined_provenance_retains_each_input_sampling_limits(tmp_path):
+    a = create_pool(tmp_path, "one", "source-a")
+    b = create_pool(tmp_path, "two", "source-b")
+    for i, path in enumerate((a, b)):
+        obj = json.loads(path.read_text())
+        obj["provenance"]["selection_limits"] = {"max_anchors_per_log": 100 + i}
+        obj["provenance"]["unused_source_sha256s"] = [f"unused-{i}"]
+        path.write_text(json.dumps(obj))
+    out = combine_official_base([a, b], tmp_path / "combined.json")
+    inputs = json.loads(out.read_text())["provenance"]["input_manifests"]
+    assert [x["selection_limits"]["max_anchors_per_log"] for x in inputs] == [100, 101]
+    assert [x["unused_source_sha256s"] for x in inputs] == [["unused-0"], ["unused-1"]]

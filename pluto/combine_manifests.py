@@ -74,7 +74,12 @@ def combine_official_base(manifests, output, *, verify=False):
             entries.append({"path": str(file.relative_to(parent)), "sha256": digest})
         input_sha = hashlib.sha256(path.read_bytes()).hexdigest()
         provenance_inputs.append(
-            {"path": str(path.relative_to(parent)), "sha256": input_sha}
+            {
+                "path": str(path.relative_to(parent)),
+                "sha256": input_sha,
+                "selection_limits": p.get("selection_limits"),
+                "unused_source_sha256s": p.get("unused_source_sha256s"),
+            }
         )
         excluded = p.get("excluded_sources", [])
         if not isinstance(excluded, list) or any(

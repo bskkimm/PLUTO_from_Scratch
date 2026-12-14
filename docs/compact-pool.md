@@ -68,3 +68,6 @@ still checks each file when loading it. Source logs must be disjoint and key
 feature settings must match. These checks do not establish that independently
 prepared features are numerically equivalent. Keep the source directories in
 place and audit their preparation environments before full training.
+Each input's sampling limits and unused-source list remain in the combined
+manifest's provenance. Different per-log caps are allowed; inspect those records
+when assessing the resulting sample distribution.

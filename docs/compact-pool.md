@@ -53,3 +53,18 @@ and manifest. This option does not guarantee that a full cache fits on disk.
 When a per-log cap is used, `--anchor-selection uniform` spreads the selected
 examples across the eligible log rather than selecting only its beginning. The
 cap can reduce the effective example rate below the `--anchor-hz` input rate.
+
+To train from two disjoint official-base pools without copying their data, place
+both pool directories below a common parent and create a manifest there:
+
+```bash
+python -m pluto.combine_manifests \
+  --input /data/pool-a/train.json --input /data/pool-b/train.json \
+  --output /data/combined-train.json --verify
+```
+
+Omit `--verify` to avoid reading every data file during combination; the trainer
+still checks each file when loading it. Source logs must be disjoint and key
+feature settings must match. These checks do not establish that independently
+prepared features are numerically equivalent. Keep the source directories in
+place and audit their preparation environments before full training.

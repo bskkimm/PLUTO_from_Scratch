@@ -111,3 +111,17 @@ def test_combined_provenance_retains_each_input_sampling_limits(tmp_path):
     inputs = json.loads(out.read_text())["provenance"]["input_manifests"]
     assert [x["selection_limits"]["max_anchors_per_log"] for x in inputs] == [100, 101]
     assert [x["unused_source_sha256s"] for x in inputs] == [["unused-0"], ["unused-1"]]
+
+
+def test_output_permissions_follow_umask(tmp_path):
+    import os
+    import stat
+
+    a = create_pool(tmp_path, "one", "source-a")
+    b = create_pool(tmp_path, "two", "source-b")
+    old = os.umask(0o027)
+    try:
+        out = combine_official_base([a, b], tmp_path / "combined.json")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o640

@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-import tempfile
+import secrets
 from pathlib import Path
 
 from .official_store import TripletDataset
@@ -115,18 +115,18 @@ def combine_official_base(manifests, output, *, verify=False):
         "entries": entries,
         "provenance": provenance,
     }
-    temp_name = None
+    temp_name = parent / (".combined-" + secrets.token_hex(16))
+    created = False
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=parent, prefix=".combined-", delete=False
-        ) as tmp:
-            temp_name = tmp.name
+        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        created = True
+        with os.fdopen(fd, "w") as tmp:
             json.dump(record, tmp, indent=2)
             tmp.write("\n")
         os.link(temp_name, destination)
     finally:
-        if temp_name:
-            Path(temp_name).unlink(missing_ok=True)
+        if created:
+            temp_name.unlink(missing_ok=True)
     return destination
 
 

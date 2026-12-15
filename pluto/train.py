@@ -10,6 +10,7 @@ import uuid
 from dataclasses import asdict
 from datetime import datetime
 from itertools import islice
+from functools import wraps
 from pathlib import Path
 
 import torch
@@ -26,6 +27,30 @@ from .synthetic import sample_batch
 from .tracking import Tracker
 
 
+def weighted_epoch_mean(values):
+    """Average batch means according to their represented example counts."""
+    total = sum(weight for _, weight in values)
+    if total <= 0:
+        raise ValueError("epoch must have positive example count")
+    return sum(value * weight for value, weight in values) / total
+
+
+def _preserve_deterministic_state(function):
+    """Restore process-wide PyTorch determinism, including on errors."""
+
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        previous = torch.are_deterministic_algorithms_enabled()
+        warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            torch.use_deterministic_algorithms(previous, warn_only=warn_only)
+
+    return wrapped
+
+
+@_preserve_deterministic_state
 def run_training(
     out_dir,
     epochs=3,
@@ -47,7 +72,19 @@ def run_training(
     loader_workers=0,
     shuffle_data=False,
     triplet_manifest=None,
+    deterministic=False,
 ):
+    deterministic = deterministic or torch.are_deterministic_algorithms_enabled()
+    if (
+        deterministic
+        and device == "cuda"
+        and os.environ.get("CUBLAS_WORKSPACE_CONFIG") not in (":4096:8", ":16:8")
+    ):
+        raise ValueError(
+            "deterministic CUDA requires CUBLAS_WORKSPACE_CONFIG=:4096:8 or :16:8 before launch"
+        )
+    if deterministic:
+        torch.use_deterministic_algorithms(True)
     if collision_mode not in ("educational", "released"):
         raise ValueError("collision_mode must be educational or released")
     if device not in ("cpu", "cuda"):
@@ -71,15 +108,17 @@ def run_training(
     if triplet_manifest is not None:
         if not cil:
             raise ValueError("official triplets require contrastive training")
-        if loader_batch_size != 1 or loader_workers or shuffle_data:
-            raise ValueError(
-                "triplet pilot currently supports sequential batch size one"
-            )
         from .official_store import TripletDataset
 
         dataset_format = json.loads(Path(triplet_manifest).read_text()).get("format")
         if dataset_format not in ("pluto-triplet-v1", "pluto-official-base-v1"):
             raise ValueError("unsupported official training format")
+        if dataset_format != "pluto-official-base-v1" and (
+            loader_batch_size != 1 or loader_workers or shuffle_data
+        ):
+            raise ValueError(
+                "official-base supports ordered batching; other triplets require sequential batch size one"
+            )
         data = TripletDataset(triplet_manifest, expected_format=dataset_format)
         data.split = data.provenance.get("split")
     else:
@@ -177,6 +216,8 @@ def run_training(
         "shuffle_data": shuffle_data,
         "triplet_mode": triplet_manifest is not None,
     }
+    if deterministic:
+        config["deterministic"] = True
     if runtime_identity is not None:
         config["official_runtime_identity"] = runtime_identity
     implementation_files = (
@@ -198,7 +239,7 @@ def run_training(
         "official_adapter.py",
     )
     if runtime_identity is not None:
-        implementation_files += ("runtime_identity.py",)
+        implementation_files += ("runtime_identity.py", "official_batch.py")
     implementation = {
         name: hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest()
         for name in implementation_files
@@ -265,7 +306,7 @@ def run_training(
     @torch.no_grad()
     def validate():
         if validation is None:
-            return None
+            return None, {}
         modes = [(module, module.training) for module in model.modules()]
         cpu_rng = torch.get_rng_state()
         cuda_rng = (
@@ -274,6 +315,8 @@ def run_training(
         try:
             model.eval()
             total = count = 0
+            group_sum = {"with_reference": 0.0, "fallback": 0.0}
+            group_count = {"with_reference": 0, "fallback": 0}
             for batch in validation:
                 inputs = {key: value.to(device) for key, value in batch.items()}
                 selected = model(inputs)["selected"]
@@ -281,9 +324,22 @@ def run_training(
                 distance = (selected[..., :2] - inputs["target"][..., :2]).norm(dim=-1)
                 total += distance[mask].sum().item()
                 count += mask.sum().item()
+                has_reference = inputs["reference_mask"].any(dim=-1).any(dim=-1)
+                for name, rows in (
+                    ("with_reference", has_reference),
+                    ("fallback", ~has_reference),
+                ):
+                    group_mask = mask & rows[:, None]
+                    group_sum[name] += distance[group_mask].sum().item()
+                    group_count[name] += group_mask.sum().item()
             if not count:
                 raise ValueError("validation has no valid target points")
-            return total / count
+            groups = {}
+            for name in group_sum:
+                groups[f"{name}_points"] = group_count[name]
+                if group_count[name]:
+                    groups[f"{name}_ade_m"] = group_sum[name] / group_count[name]
+            return total / count, groups
         finally:
             torch.set_rng_state(cpu_rng)
             if cuda_rng is not None:
@@ -322,6 +378,10 @@ def run_training(
                     ckpt["validation_ade"],
                     step=start,
                 )
+            for name, value in ckpt.get("validation_groups", {}).items():
+                tracker.client.log_metric(
+                    tracker.run_id, f"validation/{name}", value, step=start
+                )
             tracker.client.set_tag(
                 tracker.run_id, "progress/epoch", f"{start}/{epochs}"
             )
@@ -337,7 +397,25 @@ def run_training(
             model.train()
             epoch_losses = []
             component_totals = {}
-            if data is not None and (
+            metric_weight = 0
+            batched_official = bool(
+                triplet_manifest
+                and data.format == "pluto-official-base-v1"
+                and (loader_batch_size > 1 or loader_workers or shuffle_data)
+            )
+            if batched_official:
+                from .official_batch import make_official_batch_loader
+
+                batches = make_official_batch_loader(
+                    data,
+                    epoch=epoch,
+                    seed=seed,
+                    modes=cfg.modes,
+                    batch_size=loader_batch_size,
+                    workers=loader_workers,
+                    shuffle=shuffle_data,
+                )
+            elif data is not None and (
                 loader_batch_size > 1 or loader_workers or shuffle_data
             ):
                 from .fast_loader import make_loader
@@ -365,7 +443,9 @@ def run_training(
                     break
                 group_examples = (
                     len(group)
-                    if triplet_manifest and data.format == "pluto-official-base-v1"
+                    if triplet_manifest
+                    and data.format == "pluto-official-base-v1"
+                    and not batched_official
                     else sum(
                         batch["orig.target" if triplet_manifest else "target"].shape[0]
                         for batch in group
@@ -375,7 +455,11 @@ def run_training(
                     raise ValueError("empty accumulation group")
                 optimizer.zero_grad()
                 for batch in group:
-                    if triplet_manifest and data.format == "pluto-official-base-v1":
+                    if (
+                        triplet_manifest
+                        and data.format == "pluto-official-base-v1"
+                        and not batched_official
+                    ):
                         from src.features.pluto_feature import PlutoFeature
                         from src.data_augmentation.contrastive_scenario_generator import (
                             ContrastiveScenarioGenerator,
@@ -496,6 +580,9 @@ def run_training(
                                 else None,
                                 contrast_valid=contrast_valid,
                                 collision_mode=collision_mode,
+                                reduction="scene_mean"
+                                if batched_official
+                                else "combined",
                             )
                         else:
                             components = supervised_objective(
@@ -511,11 +598,14 @@ def run_training(
                         loss * (batch["target"].shape[0] / group_examples)
                     ).backward()
                     entry_index += 1
-                    epoch_losses.append(loss.item())
+                    weight = batch["target"].shape[0] if batched_official else 1
+                    epoch_losses.append((loss.item(), weight))
+                    metric_weight += weight
                     for name, value in components.items():
                         if name != "total":
                             component_totals[name] = (
-                                component_totals.get(name, 0.0) + value.detach().item()
+                                component_totals.get(name, 0.0)
+                                + value.detach().item() * weight
                             )
                 scaler.unscale_(optimizer)
                 gradient_norms.append(
@@ -526,14 +616,14 @@ def run_training(
                 scaler.update()
                 if scaler.get_scale() >= old_scale:
                     optimizer_steps += 1
-            component_totals["gradient_norm"] = (
-                sum(gradient_norms) / len(gradient_norms) * len(epoch_losses)
-            )
-            validation_ade = validate()
-            epoch_loss = sum(epoch_losses) / len(epoch_losses)
+            validation_ade, validation_groups = validate()
+            epoch_loss = weighted_epoch_mean(epoch_losses)
             epoch_components = {
-                k: v / len(epoch_losses) for k, v in component_totals.items()
+                k: v / metric_weight for k, v in component_totals.items()
             }
+            epoch_components["gradient_norm"] = sum(gradient_norms) / len(
+                gradient_norms
+            )
             scheduler.step()
             state = {
                 "model": model.state_dict(),
@@ -555,6 +645,7 @@ def run_training(
                 - start_time,
                 "video_pending": bool(clips),
                 "validation_ade": validation_ade,
+                "validation_groups": validation_groups,
                 "epoch_loss": epoch_loss,
                 "epoch_lr": optimizer.param_groups[0]["lr"],
                 "epoch_components": epoch_components,
@@ -580,6 +671,10 @@ def run_training(
                         "validation/selected_ade_m",
                         validation_ade,
                         step=epoch + 1,
+                    )
+                for name, value in validation_groups.items():
+                    tracker.client.log_metric(
+                        tracker.run_id, f"validation/{name}", value, step=epoch + 1
                     )
                 tracker.progress(
                     epoch + 1,
@@ -662,6 +757,11 @@ def main():
     )
     parser.add_argument("--loader-workers", type=int, default=0)
     parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="require deterministic operations; CUDA requires CUBLAS_WORKSPACE_CONFIG",
+    )
+    parser.add_argument(
         "--shuffle-data",
         action="store_true",
         help="deterministic epoch-seeded training shuffle",
@@ -705,6 +805,7 @@ def main():
         args.loader_workers,
         args.shuffle_data,
         args.triplet_manifest,
+        args.deterministic,
     )
 
 

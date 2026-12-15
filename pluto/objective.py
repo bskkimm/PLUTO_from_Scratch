@@ -51,6 +51,7 @@ def contrastive_objective(
     temperature=0.1,
     contrast_valid=None,
     collision_mode="educational",
+    reduction="combined",
 ):
     """Supervise original/positive; negative contributes only to Eq. 13.
 
@@ -59,6 +60,8 @@ def contrastive_objective(
     function does not assert that a proposed augmentation is causally valid.
     SDF uses positive values for safe space; masks exclude invalid target steps.
     """
+    if reduction not in ("combined", "scene_mean"):
+        raise ValueError("invalid contrastive reduction")
     anchor, augmented = model(original), model(positive)
     negative_memory, _ = model.encode_scene(negative)
     negative_hidden = model.projection(negative_memory[:, 0])
@@ -96,6 +99,57 @@ def contrastive_objective(
             padded[tuple(slices)] = value
             offset += value.shape[0]
         outputs[name] = padded
+    if reduction == "scene_mean":
+        count = original["target"].shape[0]
+        supervised_values, contrast_values, auxiliary_values = [], [], []
+        if sdf is not None:
+            trajectory, mask = _supervised_trajectory(anchor, original)
+            positive_trajectory, positive_mask = _supervised_trajectory(
+                augmented, positive
+            )
+            sdf_pair = torch.cat(
+                (sdf, sdf if positive_sdf is None else positive_sdf), dim=0
+            )
+            trajectory_pair = torch.cat((trajectory, positive_trajectory), dim=0)
+            mask_pair = torch.cat((mask, positive_mask), dim=0)
+        for i in range(count):
+            index = torch.tensor([i, i + count], device=original["target"].device)
+            output_i = {
+                k: None if v is None else v.index_select(0, index)
+                for k, v in outputs.items()
+            }
+            batch_i = {k: v.index_select(0, index) for k, v in combined_batch.items()}
+            supervised_values.append(imitation_loss(output_i, batch_i)["total"])
+            contrast_values.append(
+                contrastive_loss(
+                    anchor["hidden"][i : i + 1],
+                    augmented["hidden"][i : i + 1],
+                    negative_hidden[i : i + 1],
+                    temperature=temperature,
+                    valid=None if contrast_valid is None else contrast_valid[i : i + 1],
+                )
+            )
+            if sdf is not None:
+                auxiliary_values.append(
+                    _collision_loss(
+                        trajectory_pair.index_select(0, index),
+                        sdf_pair.index_select(0, index),
+                        resolution,
+                        mask_pair.index_select(0, index),
+                        collision_mode,
+                    )
+                )
+        supervised = torch.stack(supervised_values).mean()
+        contrast = torch.stack(contrast_values).mean()
+        auxiliary = (
+            torch.stack(auxiliary_values).mean() if auxiliary_values else supervised * 0
+        )
+        return {
+            "total": supervised + contrast + auxiliary,
+            "supervised": supervised,
+            "contrastive": contrast,
+            "auxiliary": auxiliary,
+        }
     supervised = imitation_loss(outputs, combined_batch)["total"]
     contrast = contrastive_loss(
         anchor["hidden"],

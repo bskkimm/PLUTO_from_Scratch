@@ -265,3 +265,23 @@ def test_older_empty_static_type_can_be_mixed_with_present_static():
     batch = collate_prepared([first, second])
     assert batch["static_type"].tolist() == [[0, 0], [1, 2]]
     assert not batch["static_mask"][0].any()
+
+
+def test_collate_preserves_single_observation_and_validates_mask():
+    batch = sample_batch(1, 4)
+    batch["agent_mask"][0, 1] = False
+    batch["agent_observed"] = batch["agent_mask"].any(-1)
+    batch["agent_observed"][0, 1] = True
+    out = collate_prepared([batch, batch])
+    assert out["agent_observed"][:, 1].all()
+    batch["agent_observed"] = batch["agent_observed"].float()
+    with pytest.raises(ValueError, match="agent_observed"):
+        collate_prepared([batch])
+
+
+def test_collate_rejects_invalid_current_actor_metadata():
+    batch = sample_batch(1, 4)
+    batch["agent_current_valid"] = torch.ones(batch["agents"].shape[:2])
+    batch["agent_current_shape"] = torch.ones(*batch["agents"].shape[:2], 2)
+    with pytest.raises(ValueError, match="agent_current_valid"):
+        collate_prepared([batch])

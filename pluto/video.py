@@ -91,6 +91,16 @@ def load_video_scenes(path, train_source=None, expected_future=None):
     return result
 
 
+def current_actor_render_data(batch):
+    """Current actor validity and dimensions, with legacy pair-mask fallback."""
+    valid = batch.get("agent_current_valid")
+    dimensions = batch.get("agent_current_shape")
+    if valid is None or dimensions is None:
+        valid = batch["agent_mask"][:, :, -1]
+        dimensions = batch["agents"][:, :, -1, 6:8]
+    return valid[0].cpu().numpy().astype(bool), dimensions[0].cpu().numpy()
+
+
 @torch.no_grad()
 def render_videos(model, clips, output, device, epoch):
     """Render open-loop model-selected and recorded futures without changing RNG."""
@@ -151,9 +161,8 @@ def render_videos(model, clips, output, device, epoch):
                         )
                         agent_pose = batch.get("agent_pose")
                         if agent_pose is not None:
-                            active = batch["agent_mask"][0, :, -1].numpy().astype(bool)
+                            active, shapes = current_actor_render_data(batch)
                             poses = agent_pose[0].numpy()
-                            shapes = batch["agents"][0, :, -1, 6:8].numpy()
                             for index in np.flatnonzero(active[1:]) + 1:
                                 x, y, yaw = poses[index]
                                 width, length = shapes[index]

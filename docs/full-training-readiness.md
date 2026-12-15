@@ -95,3 +95,85 @@ errors. The pool builder can record and skip unusable training logs, drawing on 
 logs until a specified scene target is reached; validation failures remain strict.
 The long-running local job uses an earlier snapshot and must be audited separately. A separate four-city pilot
 completed a GPU epoch with contrastive loss 0.592 and logged three BEV videos.
+
+## December 15 real-data audit and bounded GPU checks
+
+The combined cache contained 466,913 training scenes. Every referenced NPZ file
+passed SHA-256 verification and raw mask shape/dtype checks. A separate,
+non-destructive filtered manifest retained 457,069 scenes with at least one valid
+ego future and reference point; it records 9,844 exclusions (3,094 without an
+ego future, 6,746 without a reference, and 4 without either). The 2,402-scene
+validation pool was checksum-checked and inspected for finite tensors; a filtered
+manifest retains 2,371 scenes, excluding 31 with no ego future. Of the retained
+scenes, 324 have no reference and use the model’s reference-free fallback; removing
+those would eliminate the only Pittsburgh validation log. MLflow logs fallback
+and reference-based errors separately. This policy can bias the data and is not a substitute for an official
+scenario filter or closed-loop evaluation. The original files remain unchanged.
+
+In an independently selected 96-scene four-city sample, 69 negative views were
+valid, one original scene had no valid future and a different scene had no valid
+reference. A 200-scene actor-mask check found 27 actors in 24 scenes with only a
+single valid observation, previously dropped by the local model. Official-base
+training now preserves this validity. The validation pool was rebuilt at the same
+2,402 source timestamps; the corrected mask is present in the audited scenes,
+including 518 actors with only isolated observations in the reference-present subset. Legacy tensor batches still
+use the older fallback. Three video clips were regenerated with corrected actor masks and 50 valid target
+and reference frames each. The shifted turn clip changes heading by about 46 degrees
+across its ten seconds. A bounded GPU/MLflow pilot logged the three videos, loss,
+validation and provisional ETA; videos were verified as 50 frames at 5 Hz.
+
+A 96-training-scene, 16-validation-scene RTX 4090 FP32 diagnostic, with warm
+local cache and one CPU math thread, took 6.91 seconds at batch one and 3.42
+seconds at batch eight in separate non-deterministic runs. With deterministic
+operations enabled, batch eight with two workers took 2.95 seconds in a separate
+trial (the tiny sample and startup overhead limit comparability). Batch size eight
+changes optimizer update frequency; it is not equivalent to eight batch-one
+optimizer updates. For four real scenes with dropout disabled, the scene-mean
+batch loss matched the mean individual loss, with relative gradient L2 difference
+4.75e-6. This does not establish equivalent training quality. A two-epoch pilot
+with deterministic batch eight, two workers and shuffle had exactly matching
+model weights after an epoch-boundary restart. The deterministic mode uses
+fixed-SDF bilinear sampling and deterministic history interpolation and requires
+`CUBLAS_WORKSPACE_CONFIG=:4096:8` before CUDA initialization. The local GPU pilot
+peaked at about 987 MiB allocated and 1,194 MiB reserved; the full-data peak and
+throughput remain unmeasured. Around 61 GiB disk was free after cache preparation;
+checkpoint/video pilot artifacts were small, but the full job needs monitoring.
+
+Do not treat the preflight as a full-run certification: feature parity with
+upstream, representative validation labels, all checkpoint scenarios, full-scale
+throughput and long-run learning remain unverified. In particular, the automated
+readiness checker remains intentionally conservative for bounded official-base
+pools, and the code was not used to start full training in this audit.
+
+A later 94-scene (three-city validation subset) warm-cache diagnostic with
+batch sizes 8, 16 and 32, two CPU workers, FP32 and deterministic mode took
+3.02, 2.46 and 2.48 seconds respectively for a single training epoch plus 12
+validation scenes. GPU peak allocations were approximately 1.0, 2.0 and 3.7 GiB.
+For 16 real scenes, batch-mean loss agreed with the mean individual loss and
+relative gradient L2 difference was 7.80e-6 with dropout disabled. These checks
+do not establish equivalent stochastic updates or model quality. An accelerated
+batch size changes optimizer-update frequency and must be selected as part of the
+training recipe; no universal equivalence is claimed. The generic non-official
+prepared-manifest path continues to report batch-averaged training metrics.
+
+For deterministic CUDA execution, set `CUBLAS_WORKSPACE_CONFIG=:4096:8` before
+starting Python and pass `--deterministic`. For official-base data, optional
+`--loader-batch-size 8 --loader-workers 2 --shuffle-data` enables the tested
+batching, CPU augmentation and epoch-seeded shuffle; use the conservative default
+batch size of one unless the changed optimization schedule is appropriate.
+Three corrected video clips use current-frame actor validity and dimensions, so
+an actor with only a current observation can appear in BEV. Raw recorded current
+actor geometry is optional for older tensor manifests, which retain the legacy
+visualization fallback.
+
+A subsequent 1,024-scene balanced four-city warm-cache benchmark used the same
+shuffled official-base data, FP32, deterministic CUDA, model and 12 validation
+scenes. End-to-end active epoch times were 93.16 s for batch 1 / zero workers,
+16.74 s for batch 8 / two workers, and 11.07 s for batch 16 / two workers.
+The latter is roughly 8.4x the former in scenes per second, with far fewer
+optimizer updates; it is not equivalent training. A separate batch-16 loader-only
+run with two workers processed 1,024 scenes in 5.98 s (171 scenes/s), excluding
+model execution. Full-manifest construction took 16.76 s and about 0.94 GiB peak
+host RSS. Full-epoch and cold-cache throughput and long-run learning remain
+unmeasured. The full 2,371-scene validation plus 94-scene training and 3 videos
+completed a bounded epoch in 41.9 active seconds, including validation/video.

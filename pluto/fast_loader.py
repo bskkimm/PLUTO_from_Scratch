@@ -38,6 +38,9 @@ class DeferredManifest(BatchManifest):
 _GROUPS = {
     "agents": "agents",
     "agent_mask": "agents",
+    "agent_observed": "agents",
+    "agent_current_valid": "agents",
+    "agent_current_shape": "agents",
     "agent_pose": "agents",
     "agent_type": "agents",
     "interactive": "agents",
@@ -115,6 +118,23 @@ def _validate(sample):
             sample[key].ndim < 2 or sample[key].shape[1] != groups[group]
         ):
             raise ValueError(f"inconsistent {group} shape for {key}")
+    if "agent_observed" in sample and (
+        sample["agent_observed"].dtype != torch.bool
+        or sample["agent_observed"].shape != (batch, agents)
+        or (sample["agent_mask"].any(-1) & ~sample["agent_observed"]).any()
+    ):
+        raise ValueError("invalid agent_observed mask")
+    if "agent_current_valid" in sample and (
+        sample["agent_current_valid"].dtype != torch.bool
+        or sample["agent_current_valid"].shape != (batch, agents)
+    ):
+        raise ValueError("invalid agent_current_valid mask")
+    if "agent_current_shape" in sample and sample["agent_current_shape"].shape != (
+        batch,
+        agents,
+        2,
+    ):
+        raise ValueError("invalid agent_current_shape")
     for feature, mask in (
         ("agents", "agent_mask"),
         ("map", "map_mask"),

@@ -18,3 +18,10 @@ Masks use `True` for valid. Padded values must be finite; an ego token is always
 The [implementation review](implementation-review.md) records the source audit, fixes and remaining fidelity gaps.
 
 `scripts/compare_nuplan_baselines.py` compares local GeoPackage decoding and projection to the separately installed nuPlan devkit for baselines near a selected ego pose. The [one-window report](../reports/nuplan-baseline-comparison.json) found zero measured geometry distance for 31 paths. The devkit checkout was dirty and the result does not establish feature, route, or planning parity. Run the script with `--help` for its local map and log arguments; it does not download maps.
+
+The official adapter now preserves an actor with a single valid history observation
+as a scene token even when no consecutive history pair exists. Its temporal vector
+still has no valid pair, so this fixes token masking without asserting parity with
+the released agent-history encoder. Existing prepared tensor batches that predate
+`agent_observed` retain the older pair-mask fallback; regenerate those features to
+obtain the corrected validity. Official-base numeric caches are converted online.

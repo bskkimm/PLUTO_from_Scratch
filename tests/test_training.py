@@ -95,3 +95,39 @@ def test_resume_rejects_changed_implementation_provenance(tmp_path):
     with pytest.raises(ValueError, match="implementation"):
         run_training(tmp_path, epochs=2, resume=True)
     assert checkpoint.read_bytes() == previous
+
+
+def test_deterministic_mode_is_recorded_in_checkpoint(tmp_path):
+    from pluto.train import run_training
+
+    before = torch.are_deterministic_algorithms_enabled()
+    try:
+        path = run_training(tmp_path / "deterministic", epochs=1, deterministic=True)
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        assert state["config"]["deterministic"] is True
+    finally:
+        torch.use_deterministic_algorithms(before)
+
+
+def test_deterministic_mode_restores_caller_state_on_success_and_error(tmp_path):
+    import pytest
+    from pluto.train import run_training
+
+    before = torch.are_deterministic_algorithms_enabled()
+    try:
+        torch.use_deterministic_algorithms(False)
+        run_training(tmp_path / "ok", epochs=1, deterministic=True)
+        assert not torch.are_deterministic_algorithms_enabled()
+        with pytest.raises(ValueError):
+            run_training(
+                tmp_path / "bad", epochs=1, deterministic=True, collision_mode="bad"
+            )
+        assert not torch.are_deterministic_algorithms_enabled()
+    finally:
+        torch.use_deterministic_algorithms(before)
+
+
+def test_epoch_metrics_weight_incomplete_batches_by_scene_count():
+    from pluto.train import weighted_epoch_mean
+
+    assert weighted_epoch_mean([(1.0, 8), (10.0, 1)]) == 2.0

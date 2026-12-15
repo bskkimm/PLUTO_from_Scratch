@@ -80,6 +80,24 @@ class LocalAttentionBlock(nn.Module):
         return x.masked_fill(~valid.unsqueeze(-1), 0.0)
 
 
+def deterministic_linear_upsample(value, size):
+    """Linear align_corners=False interpolation using deterministic matmul."""
+    source = value.shape[-1]
+    position = (
+        (torch.arange(size, device=value.device, dtype=torch.float32) + 0.5)
+        * (source / size)
+        - 0.5
+    ).clamp(0, source - 1)
+    left = position.floor().long()
+    right = (left + 1).clamp(max=source - 1)
+    fraction = position - left
+    weights = (
+        F.one_hot(left, source).to(value.dtype) * (1 - fraction[:, None])
+        + F.one_hot(right, source).to(value.dtype) * fraction[:, None]
+    )
+    return value @ weights.to(value.dtype).transpose(0, 1)
+
+
 class HistoryEncoder(nn.Module):
     """Three-level local-attention pyramid for masked agent history vectors.
 
@@ -133,12 +151,17 @@ class HistoryEncoder(nn.Module):
                 )
         levels = [layer(value) for layer, value in zip(self.lateral, outputs)]
         for i in range(len(levels) - 1, 0, -1):
-            levels[i - 1] = levels[i - 1] + F.interpolate(
-                levels[i],
-                size=levels[i - 1].shape[-1],
-                mode="linear",
-                align_corners=False,
+            upsampled = (
+                deterministic_linear_upsample(levels[i], levels[i - 1].shape[-1])
+                if torch.are_deterministic_algorithms_enabled()
+                else F.interpolate(
+                    levels[i],
+                    size=levels[i - 1].shape[-1],
+                    mode="linear",
+                    align_corners=False,
+                )
             )
+            levels[i - 1] = levels[i - 1] + upsampled
         features = self.fuse(levels[0]).transpose(1, 2)
         original = valid.reshape(b * a, t)
         last = (
@@ -294,7 +317,7 @@ class Pluto(nn.Module):
         """Encode scene tokens; contrastive negatives need no trajectory decoder."""
         agents, maps, static = batch["agents"], batch["map"], batch["static"]
         b, a = agents.shape[:2]
-        agent_valid = batch["agent_mask"].any(-1)
+        agent_valid = batch.get("agent_observed", batch["agent_mask"].any(-1))
         # The ego state supplies a valid scene token even if its history is absent.
         agent_valid = agent_valid.clone()
         agent_valid[:, 0] = True

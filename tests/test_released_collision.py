@@ -82,3 +82,40 @@ def test_released_collision_validates_shapes_and_resolution():
         released_sdf_loss(trajectory, field, resolution=float("nan"))
     with pytest.raises(ValueError, match="valid"):
         released_sdf_loss(trajectory, field, valid=torch.ones(1, 2))
+
+
+def test_deterministic_sdf_sampling_matches_torch_values_and_coordinate_gradients():
+    import torch.nn.functional as F
+    from pluto.losses import deterministic_sdf_sample
+
+    torch.manual_seed(7)
+    sdf = torch.randn(2, 7, 9)
+    grid = (torch.rand(2, 5, 3, 2) * 2.4 - 1.2).requires_grad_()
+    expected = F.grid_sample(
+        sdf[:, None], grid, align_corners=False, padding_mode="zeros"
+    ).squeeze(1)
+    expected_grad = torch.autograd.grad(expected.sum(), grid)[0]
+    other = grid.detach().clone().requires_grad_()
+    actual = deterministic_sdf_sample(sdf, other)
+    actual_grad = torch.autograd.grad(actual.sum(), other)[0]
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(actual_grad, expected_grad, atol=2e-6, rtol=2e-6)
+
+
+def test_deterministic_sdf_sampling_align_corners_true():
+    import torch.nn.functional as F
+    from pluto.losses import deterministic_sdf_sample
+
+    sdf = torch.arange(35, dtype=torch.float32).reshape(1, 5, 7)
+    grid = torch.tensor(
+        [[[[-1.1, -0.9], [-0.17, 0.33], [1.1, 0.9]]]], requires_grad=True
+    )
+    expected = F.grid_sample(
+        sdf[:, None], grid, align_corners=True, padding_mode="zeros"
+    ).squeeze(1)
+    expected_grad = torch.autograd.grad(expected.sum(), grid)[0]
+    other = grid.detach().clone().requires_grad_()
+    actual = deterministic_sdf_sample(sdf, other, align_corners=True)
+    grad = torch.autograd.grad(actual.sum(), other)[0]
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(grad, expected_grad)

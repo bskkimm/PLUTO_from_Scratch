@@ -148,3 +148,44 @@ def test_empty_scene_labels_and_history_masks_have_finite_backward(references):
     assert all(
         torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None
     )
+
+
+def test_single_history_observation_keeps_agent_scene_token():
+    original = normalized_fixture()
+    original["agent"]["valid_mask"][:, 1, :3] = False
+    original["agent"]["valid_mask"][:, 1, 2] = True
+    batch = convert_normalized_batch(original, history_steps=3, future_steps=2)
+    assert not batch["agent_mask"][0, 1].any()
+    assert batch["agent_observed"][0, 1]
+    model = Pluto(
+        PlutoConfig(
+            dim=16, heads=4, encoder_layers=1, decoder_layers=1, modes=3, future_steps=2
+        )
+    ).eval()
+    _, valid = model.encode_scene(batch)
+    assert valid[0, 1]
+
+
+def test_single_observation_agent_is_removed_from_augmented_view():
+    from pluto.augmentation import mask_agents
+
+    original = normalized_fixture()
+    original["agent"]["valid_mask"][:, 1, :3] = False
+    original["agent"]["valid_mask"][:, 1, 2] = True
+    batch = convert_normalized_batch(original, history_steps=3, future_steps=2)
+    drop = torch.tensor([[False, True]])
+    altered = mask_agents(batch, drop)
+    assert batch["agent_observed"][0, 1]
+    assert not altered["agent_observed"][0, 1]
+
+
+def test_adapter_records_current_actor_validity_and_shape():
+    original = normalized_fixture()
+    original["agent"]["valid_mask"][:, 1, :3] = False
+    original["agent"]["valid_mask"][:, 1, 2] = True
+    original["agent"]["shape"][:, 1, 2] = torch.tensor([2.0, 4.0])
+    batch = convert_normalized_batch(original, history_steps=3, future_steps=2)
+    assert batch["agent_current_valid"][0, 1]
+    torch.testing.assert_close(
+        batch["agent_current_shape"][0, 1], torch.tensor([2.0, 4.0])
+    )

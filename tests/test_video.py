@@ -203,3 +203,47 @@ def test_reencoded_duplicate_scene_is_rejected(tmp_path):
     record.write_text(json.dumps(obj))
     with pytest.raises(ValueError, match="duplicate video frames"):
         load_video_scenes(path)
+
+
+def test_validation_logs_reference_and_fallback_metrics(tmp_path):
+    mlflow = pytest.importorskip("mlflow")
+    from pluto.train import run_training
+
+    train = write_batch_manifest(
+        sample_batch(1, 4), tmp_path / "train", "train", {"source_sha256": "train"}
+    )
+    validation_batch = sample_batch(2, 4)
+    validation_batch["reference_mask"][1] = False
+    val = write_batch_manifest(
+        validation_batch, tmp_path / "val", "validation", {"source_sha256": "val"}
+    )
+    uri = "sqlite:///" + str(tmp_path / "metrics.db")
+    checkpoint = run_training(
+        tmp_path / "run",
+        epochs=1,
+        manifest=train,
+        validation_manifest=val,
+        tracking_uri=uri,
+    )
+    state = torch.load(checkpoint, weights_only=False)
+    metrics = (
+        mlflow.tracking.MlflowClient(tracking_uri=uri)
+        .get_run(state["run_id"])
+        .data.metrics
+    )
+    assert metrics["validation/with_reference_points"] > 0
+    assert metrics["validation/fallback_points"] > 0
+    assert metrics["validation/with_reference_ade_m"] >= 0
+    assert metrics["validation/fallback_ade_m"] >= 0
+
+
+def test_render_actor_inputs_use_current_validity_and_shape():
+    from pluto.video import current_actor_render_data
+
+    batch = sample_batch(1, 4)
+    batch["agent_mask"][:, 1] = False
+    batch["agent_current_valid"] = torch.tensor([[True, True, False]])
+    batch["agent_current_shape"] = torch.tensor([[[2.0, 4.0], [2.1, 4.2], [1.0, 2.0]]])
+    active, shapes = current_actor_render_data(batch)
+    assert active.tolist() == [True, True, False]
+    torch.testing.assert_close(torch.from_numpy(shapes[1]), torch.tensor([2.1, 4.2]))

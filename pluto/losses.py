@@ -49,17 +49,50 @@ def sdf_loss(
     gx = 2 * (centers[..., 0] / resolution + (w - 1) / 2) / (w - 1) - 1
     gy = 2 * (-centers[..., 1] / resolution + (h - 1) / 2) / (h - 1) - 1
     grid = torch.stack((gx, gy), -1)
-    distance = F.grid_sample(
-        sdf.unsqueeze(1),
-        grid,
-        mode="bilinear",
-        padding_mode="zeros",
-        align_corners=True,
-    ).squeeze(1)
+    distance = (
+        deterministic_sdf_sample(sdf, grid, align_corners=True)
+        if torch.are_deterministic_algorithms_enabled()
+        else F.grid_sample(
+            sdf.unsqueeze(1),
+            grid,
+            mode="bilinear",
+            padding_mode="zeros",
+            align_corners=True,
+        ).squeeze(1)
+    )
     cost = (radius + margin - distance).clamp(min=0).sum(-1)
     if valid is None:
         return cost.mean()
     return (cost * valid.to(cost.dtype)).sum() / valid.sum().clamp(min=1)
+
+
+def deterministic_sdf_sample(sdf, grid, *, align_corners=False):
+    """Bilinear zero-padded sampling of fixed SDFs; gradients flow to grid only."""
+    if sdf.requires_grad:
+        raise ValueError("deterministic SDF sampling requires a fixed SDF")
+    b, h, w = sdf.shape
+    if align_corners:
+        x = (grid[..., 0] + 1) * (w - 1) / 2
+        y = (grid[..., 1] + 1) * (h - 1) / 2
+    else:
+        x = ((grid[..., 0] + 1) * w - 1) / 2
+        y = ((grid[..., 1] + 1) * h - 1) / 2
+    x0, y0 = torch.floor(x), torch.floor(y)
+    dx, dy = x - x0, y - y0
+    flat = sdf.reshape(b, -1)
+    result = torch.zeros_like(x)
+    for ox, oy, weight in (
+        (0, 0, (1 - dx) * (1 - dy)),
+        (1, 0, dx * (1 - dy)),
+        (0, 1, (1 - dx) * dy),
+        (1, 1, dx * dy),
+    ):
+        xx, yy = x0.long() + ox, y0.long() + oy
+        valid = (xx >= 0) & (xx < w) & (yy >= 0) & (yy < h)
+        indices = (yy.clamp(0, h - 1) * w + xx.clamp(0, w - 1)).reshape(b, -1)
+        values = flat.gather(1, indices).reshape_as(x)
+        result = result + values * valid.to(values.dtype) * weight
+    return result
 
 
 def released_sdf_loss(trajectory, sdf, resolution=0.2, valid=None):
@@ -97,13 +130,17 @@ def released_sdf_loss(trajectory, sdf, resolution=0.2, valid=None):
     grid = torch.stack((centers[..., 0], -centers[..., 1]), -1) / resolution / origin
     inside = ((grid < 0.95) & (grid > -0.95)).all(-1)
     on_road = sdf[:, h // 2, w // 2] > 0
-    distance = F.grid_sample(
-        sdf.unsqueeze(1),
-        grid,
-        mode="bilinear",
-        padding_mode="zeros",
-        align_corners=False,
-    ).squeeze(1)
+    distance = (
+        deterministic_sdf_sample(sdf, grid)
+        if torch.are_deterministic_algorithms_enabled()
+        else F.grid_sample(
+            sdf.unsqueeze(1),
+            grid,
+            mode="bilinear",
+            padding_mode="zeros",
+            align_corners=False,
+        ).squeeze(1)
+    )
     cost = radius - distance
     active = inside & on_road[:, None, None] & (cost > 0)
     if valid is not None:

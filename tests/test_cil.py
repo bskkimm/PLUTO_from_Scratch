@@ -275,3 +275,124 @@ def test_cil_supervision_uses_shared_valid_point_denominators():
     expected = imitation_loss(outputs, combined)["total"]
     actual = contrastive_objective(model, original, positive, negative)["supervised"]
     assert torch.allclose(actual, expected)
+
+
+def test_scene_mean_batched_objective_matches_mean_single_scene_gradients():
+    from pluto.fast_loader import collate_prepared
+
+    torch.manual_seed(3)
+    cfg = PlutoConfig(
+        dim=16,
+        heads=4,
+        encoder_layers=1,
+        decoder_layers=1,
+        modes=3,
+        future_steps=4,
+        dropout=0.0,
+        state_dropout=0.0,
+    )
+    model = Pluto(cfg).eval()
+    original = [sample_batch(1, 4, seed=21), sample_batch(1, 4, seed=22)]
+    original[1]["agent_target_mask"][:] = False
+    positive = [{k: v.clone() for k, v in x.items()} for x in original]
+    negative = [sample_batch(1, 4, seed=23), sample_batch(1, 4, seed=24)]
+    batched = contrastive_objective(
+        model,
+        collate_prepared(original),
+        collate_prepared(positive),
+        collate_prepared(negative),
+        contrast_valid=torch.tensor([True, False]),
+        reduction="scene_mean",
+    )["total"]
+    params = list(model.parameters())
+    gradient = torch.autograd.grad(batched, params, allow_unused=True)
+    individual = (
+        sum(
+            contrastive_objective(
+                model,
+                original[i],
+                positive[i],
+                negative[i],
+                contrast_valid=torch.tensor([i == 0]),
+            )["total"]
+            for i in range(2)
+        )
+        / 2
+    )
+    reference = torch.autograd.grad(individual, params, allow_unused=True)
+    torch.testing.assert_close(batched, individual, rtol=1e-5, atol=1e-5)
+    for a, b in zip(gradient, reference):
+        if a is None or b is None:
+            assert a is b
+        else:
+            torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_scene_mean_collision_matches_mean_individual_losses():
+    from pluto.fast_loader import collate_prepared
+
+    torch.manual_seed(4)
+    cfg = PlutoConfig(
+        dim=16,
+        heads=4,
+        encoder_layers=1,
+        decoder_layers=1,
+        modes=3,
+        future_steps=4,
+        dropout=0.0,
+        state_dropout=0.0,
+    )
+    model = Pluto(cfg).eval()
+    orig = [sample_batch(1, 4, seed=31), sample_batch(1, 4, seed=32)]
+    pos = [{k: v.clone() for k, v in x.items()} for x in orig]
+    neg = [sample_batch(1, 4, seed=33), sample_batch(1, 4, seed=34)]
+    maps = [torch.ones(1, 16, 16) * v for v in (0.3, 0.8)]
+    valid = torch.tensor([True, False])
+    batch = contrastive_objective(
+        model,
+        collate_prepared(orig),
+        collate_prepared(pos),
+        collate_prepared(neg),
+        sdf=torch.cat(maps),
+        positive_sdf=torch.cat(maps),
+        contrast_valid=valid,
+        collision_mode="released",
+        reduction="scene_mean",
+    )
+    singles = [
+        contrastive_objective(
+            model,
+            orig[i],
+            pos[i],
+            neg[i],
+            sdf=maps[i],
+            positive_sdf=maps[i],
+            contrast_valid=valid[i : i + 1],
+            collision_mode="released",
+        )
+        for i in range(2)
+    ]
+    for name in ("total", "supervised", "contrastive", "auxiliary"):
+        torch.testing.assert_close(
+            batch[name], sum(x[name] for x in singles) / 2, rtol=1e-5, atol=1e-5
+        )
+
+
+def test_insertion_rejects_donor_missing_current_actor_metadata():
+    import pytest
+    from pluto.augmentation import insert_agent
+
+    batch = sample_batch(1, 4)
+    donor = {k: v.clone() for k, v in batch.items()}
+    batch["agent_mask"][0, 2] = False
+    batch["agent_pose"] = torch.zeros(1, 3, 3)
+    batch["agent_current_valid"] = torch.tensor([[True, True, False]])
+    with pytest.raises(ValueError, match="donor source missing agent_current_valid"):
+        insert_agent(
+            batch,
+            torch.tensor([0]),
+            torch.tensor([1]),
+            torch.tensor([2]),
+            torch.zeros(1, 3),
+            donor_source=donor,
+        )

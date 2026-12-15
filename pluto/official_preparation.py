@@ -27,8 +27,17 @@ def prepare_official_triplet(feature, augmentor, *, seed, modes=12, radius=120.0
     if not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise ValueError("seed must be an integer between 0 and 2**32 - 1")
     original_state = (random.getstate(), np.random.get_state(), torch.get_rng_state())
+    noise = getattr(augmentor, "_random_offset_generator", None)
+    generator = getattr(noise, "rng", None)
+    internal_state = (
+        copy.deepcopy(generator.bit_generator.state)
+        if isinstance(generator, np.random.Generator)
+        else None
+    )
     cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
     try:
+        if internal_state is not None:
+            generator.bit_generator.state = type(generator.bit_generator)(seed).state
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
@@ -73,6 +82,8 @@ def prepare_official_triplet(feature, augmentor, *, seed, modes=12, radius=120.0
             )
         return flattened
     finally:
+        if internal_state is not None:
+            generator.bit_generator.state = internal_state
         random.setstate(original_state[0])
         np.random.set_state(original_state[1])
         torch.set_rng_state(original_state[2])

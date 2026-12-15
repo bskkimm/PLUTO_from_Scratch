@@ -164,3 +164,40 @@ def test_official_pool_recipe_mismatch_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="mode"):
         run_training(tmp_path / "run", epochs=1, cil=True, triplet_manifest=manifest)
+
+
+def test_official_internal_noise_generator_is_seeded_and_restored(monkeypatch):
+    class NoiseSource:
+        def __init__(self):
+            self.rng = np.random.default_rng(17)
+
+    class InternalNoiseAugmentor(FakeAugmentor):
+        def __init__(self):
+            self._random_offset_generator = NoiseSource()
+
+        def augment(self, features):
+            result, target = super().augment(features)
+            value = float(self._random_offset_generator.rng.random())
+            for view in (
+                result["feature"].data,
+                result["feature"].data_p,
+                result["feature"].data_n,
+            ):
+                view["noise"] = value
+            return result, target
+
+    def convert(data, **kwargs):
+        output = sample_batch(1, 4)
+        output["ego_state"][:] = data["noise"]
+        return output
+
+    monkeypatch.setattr("pluto.official_preparation.convert_normalized_batch", convert)
+    augmentor = InternalNoiseAugmentor()
+    state = copy.deepcopy(augmentor._random_offset_generator.rng.bit_generator.state)
+    feature = FakeFeature({})
+    a = prepare_official_triplet(feature, augmentor, seed=1)
+    b = prepare_official_triplet(feature, augmentor, seed=2)
+    again = prepare_official_triplet(feature, augmentor, seed=1)
+    assert torch.equal(a["orig.ego_state"], again["orig.ego_state"])
+    assert not torch.equal(a["orig.ego_state"], b["orig.ego_state"])
+    assert augmentor._random_offset_generator.rng.bit_generator.state == state

@@ -280,3 +280,18 @@ def test_classification_ignores_masked_reference_logits():
     out["logits"][:, 1] = 100
     second = imitation_loss(out, batch)["classification"]
     assert torch.allclose(first, second)
+
+
+def test_deterministic_history_upsample_matches_pytorch_value_and_gradient():
+    import torch.nn.functional as F
+    from pluto.model import deterministic_linear_upsample
+
+    torch.manual_seed(7)
+    x = torch.randn(2, 3, 5, requires_grad=True)
+    reference = F.interpolate(x, size=11, mode="linear", align_corners=False)
+    ref_grad = torch.autograd.grad(reference.square().sum(), x)[0]
+    y = x.detach().clone().requires_grad_()
+    output = deterministic_linear_upsample(y, 11)
+    grad = torch.autograd.grad(output.square().sum(), y)[0]
+    torch.testing.assert_close(output, reference, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(grad, ref_grad, atol=3e-6, rtol=3e-6)

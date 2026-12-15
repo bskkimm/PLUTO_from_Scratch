@@ -68,6 +68,9 @@ def convert_normalized_batch(
     batch = {
         "agents": agents,
         "agent_mask": agent_mask,
+        "agent_observed": agent["valid_mask"][:, :, :h].any(dim=-1),
+        "agent_current_valid": agent["valid_mask"][:, :, h - 1],
+        "agent_current_shape": agent["shape"][:, :, h - 1],
         "agent_pose": pose,
         "ego_state": data["current_state"][:, :6],
         "map": map_feat,

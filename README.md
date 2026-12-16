@@ -4,7 +4,7 @@ An educational PyTorch implementation of [PLUTO](https://arxiv.org/abs/2404.1432
 
 The implementation is compared with the [official PLUTO code at revision b9964b6](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
 
-The implementation includes scene encoding, factorized trajectory decoding, imitation and contrastive losses, training checkpoints, and diagnostic evaluation. It remains incomplete: official nuPlan reproduction, pretrained-weight compatibility, full training, and GPU validation are unverified. Synthetic results are diagnostics.
+The implementation includes scene encoding, factorized trajectory decoding, imitation and contrastive losses, training checkpoints, and diagnostic evaluation. Real-data GPU training has been exercised; this does not establish a completed reproduction. Official nuPlan reproduction, pretrained-weight compatibility, and closed-loop performance remain unverified. Synthetic results are diagnostics.
 
 ## Quick start
 
@@ -27,6 +27,27 @@ or nuPlan planning performance. Use a new output directory for each run, or add
 
 Run `python -m pluto.train --help` or `python -m pluto.evaluate --help` to see
 the available command-line options.
+
+## Real-data training and monitoring
+
+Real-data training requires prepared PLUTO inputs and the dependencies described in
+the [full-training guide](docs/full-training-readiness.md). Use separate training
+and validation manifests to evaluate on held-out data. The
+[command guide](COMMAND_GUIDE.md) covers training and resume options. The optional
+[compact-data bridge](docs/compact-training-pilot.md) is one way to reuse a
+preprocessed nuPlan dataset; it is not required for the synthetic example.
+
+With MLflow installed, add `--mlflow-uri sqlite:///runs/mlflow.db` to a training
+command and start the local dashboard with:
+
+```sh
+mlflow ui --backend-store-uri sqlite:///runs/mlflow.db
+```
+
+When configured with validation and video scenes, training logs validation
+metrics and BEV prediction videos. Open-loop displacement error and these videos
+are diagnostics, not official nuPlan closed-loop scores. Progress and time
+estimates are recorded at epoch boundaries.
 
 ## Notebook and documentation
 

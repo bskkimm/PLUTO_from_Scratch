@@ -4,7 +4,7 @@ An educational PyTorch implementation of [PLUTO](https://arxiv.org/abs/2404.1432
 
 The implementation is compared with the [official PLUTO code at revision b9964b6](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
 
-The implementation includes scene encoding, factorized trajectory decoding, imitation and contrastive losses, training checkpoints, and diagnostic evaluation. A real-data GPU training run is in progress; its results are not yet a completed reproduction. Official nuPlan reproduction, pretrained-weight compatibility, and closed-loop performance remain unverified. Synthetic results are diagnostics.
+The implementation includes scene encoding, factorized trajectory decoding, imitation and contrastive losses, training checkpoints, and diagnostic evaluation. Real-data GPU training has been exercised; this does not establish a completed reproduction. Official nuPlan reproduction, pretrained-weight compatibility, and closed-loop performance remain unverified. Synthetic results are diagnostics.
 
 ## Quick start
 
@@ -30,9 +30,9 @@ the available command-line options.
 
 ## Real-data training and monitoring
 
-Real-data training requires prepared PLUTO inputs, separate training and validation
-manifests, and the optional dependencies described in the
-[full-training guide](docs/full-training-readiness.md). The
+Real-data training requires prepared PLUTO inputs and the dependencies described in
+the [full-training guide](docs/full-training-readiness.md). Use separate training
+and validation manifests to evaluate on held-out data. The
 [command guide](COMMAND_GUIDE.md) covers training and resume options. The optional
 [compact-data bridge](docs/compact-training-pilot.md) is one way to reuse a
 preprocessed nuPlan dataset; it is not required for the synthetic example.

@@ -1,44 +1,54 @@
 # PLUTO from Scratch
 
-An educational PyTorch implementation of [PLUTO](https://arxiv.org/abs/2404.14327v1), with a runnable CPU example and an illustrated teaching notebook.
+An educational PyTorch implementation of [PLUTO](https://arxiv.org/abs/2404.14327v1), a vector-based autonomous-driving planner. The repository includes a runnable synthetic example, an illustrated walkthrough, and tools for bounded experiments with nuPlan data.
 
-The implementation is compared with the [official PLUTO code at revision b9964b6](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
+**Status:** This is an incomplete reimplementation, not a checkpoint-compatible port or a reproduction of the paper's results. It has been exercised on synthetic CPU data and in bounded real-scene GPU pilots. Full training, complete feature and model parity, and official nuPlan closed-loop evaluation remain unverified. The comparison targets [official PLUTO revision `b9964b6`](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
 
-The implementation includes scene encoding, factorized trajectory decoding, imitation and contrastive losses, training checkpoints, and diagnostic evaluation. It remains incomplete: official nuPlan reproduction, pretrained-weight compatibility, full training, and GPU validation are unverified. Synthetic results are diagnostics.
+## What is here
+
+- A vector scene encoder, reference-conditioned trajectory decoder, prediction and reference-free heads, imitation and contrastive objectives, and optional collision losses.
+- Synthetic and prepared-data training, epoch-boundary checkpoints and resume, optional MLflow tracking, validation, and diagnostic bird's-eye-view videos.
+- Tools for preparing compact nuPlan pools. The heuristic path uses local map and reference approximations; the `official-base` path uses a pinned upstream feature builder and on-the-fly augmentation, with additional external dependencies. Neither makes the local model official-equivalent.
+- An illustrated notebook, CPU tests, and bounded benchmark and readiness tools.
 
 ## Quick start
 
-Use Python 3.10 or 3.11. The package pins PyTorch 2.9.1.
-The install command includes optional dependencies for the full test suite.
-For the synthetic training and evaluation example alone, `python -m pip install -e .` is sufficient.
+From the repository root, with Python 3.10 or 3.11:
 
 ```sh
-python -m pip install -e '.[test,science,nuplan-map,tracking]'
+python -m pip install -e .
 export OMP_NUM_THREADS=1
 python -m pluto.train --out runs/smoke --epochs 3
 python -m pluto.evaluate runs/smoke/checkpoint.pt
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -p no:cacheprovider tests
 ```
 
-The evaluation command uses the same seeded synthetic batch as training. Its
-displacement error is a smoke-test diagnostic, not a measure of generalization
-or nuPlan planning performance. Use a new output directory for each run, or add
-`--resume` to continue a compatible checkpoint.
+The package pins PyTorch 2.9.1. This example uses random initialization and a small synthetic batch. Evaluation uses the **same seeded batch as training**, so the reported average displacement error is a smoke-test diagnostic, not evidence of generalization or nuPlan performance. Use a new output directory for each run, or add `--resume` with the same configuration to continue a compatible checkpoint.
 
-Run `python -m pluto.train --help` or `python -m pluto.evaluate --help` to see
-the available command-line options.
+To run the offline notebook code in a fresh process without Jupyter:
 
-## Notebook and documentation
+```sh
+PYTHONPATH=. python scripts/run_notebook.py
+```
 
-To run the walkthrough's code without Jupyter, from the repository root run
-`PYTHONPATH=. python scripts/run_notebook.py` after installing the package. It
-uses synthetic data and prints the results in the terminal.
+To run the CPU test suite, install the test and optional feature dependencies first. Tests requiring unavailable optional tools may be skipped; FFmpeg with libx264 is needed for video generation.
 
-- [Illustrated walkthrough](notebooks/pluto_e2e_walkthrough.ipynb) — model definitions, worked examples, and 12 figures.
-- [Offline-image notebook](notebooks/pluto_e2e_walkthrough_offline.ipynb) — the same lesson with embedded images; its code still requires the installed `pluto` package.
-- [Full-training readiness](docs/full-training-readiness.md) — measured preparation status, constraints, and checks.
-- [Compact-data pilot](docs/compact-training-pilot.md) — bounded reuse of the shared nuPlan dataset; not full-training ready.
-- [Command guide](COMMAND_GUIDE.md) — training, evaluation, data preparation, and optional features.
-- [Paper-to-code mapping](docs/paper-to-code.md) — implementation details and deviations.
-- [Implementation review](docs/implementation-review.md) — source audit, fixes, and remaining gaps.
-- [Paper brief](docs/paper-brief.md) — sources, validation scope, and remaining work.
+```sh
+python -m pip install -e '.[test,science,nuplan-map,tracking,video,compact-data]'
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 OMP_NUM_THREADS=1 python -m pytest -q -p no:cacheprovider tests
+```
+
+Use `python -m pluto.train --help` and `python -m pluto.evaluate --help` for command-line options. See the [command guide](COMMAND_GUIDE.md) for prepared manifests, collision loss, tracking, and resume details.
+
+## Real-data status
+
+The project has prepared and audited bounded real-data pools and run GPU training, validation, and video-logging pilots. These runs check the data and training pipeline; their losses, open-loop trajectories, and throughput are **diagnostics**, not official planning scores. The heuristic feature builder, local model, loss integration, and evaluation differ from the released system. Full-scale throughput, long-run learning, complete feature parity, and official closed-loop evaluation are still open.
+
+The [training-readiness report](docs/full-training-readiness.md) records the pool audits, GPU pilot conditions, measurements, and remaining gates. For preparation instructions and dependencies, see [compact pool preparation](docs/compact-pool.md) and the [bounded compact-data pilot](docs/compact-training-pilot.md). Real-data preparation requires existing datasets and maps; it is not part of the synthetic quick start.
+
+## Notebook and references
+
+- [Illustrated walkthrough](notebooks/pluto_e2e_walkthrough.ipynb) — the GitHub-facing lesson, with model definitions and worked examples.
+- [Offline-image notebook](notebooks/pluto_e2e_walkthrough_offline.ipynb) — the same lesson with embedded images; its code requires the installed `pluto` package.
+- [Paper-to-code map](docs/paper-to-code.md) — implementation choices and known deviations.
+- [Implementation review](docs/implementation-review.md) — comparisons with the pinned official source.
+- [Paper brief](docs/paper-brief.md) — sources, data, compute, and evaluation scope.

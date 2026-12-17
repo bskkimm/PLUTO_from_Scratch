@@ -43,6 +43,8 @@ Use `python -m pluto.train --help` and `python -m pluto.evaluate --help` for com
 
 The project has prepared and audited bounded real-data pools and run GPU training, validation, and video-logging pilots. These runs check the data and training pipeline; their losses, open-loop trajectories, and throughput are **diagnostics**, not official planning scores. The heuristic feature builder, local model, loss integration, and evaluation differ from the released system. Full-scale throughput, long-run learning, complete feature parity, and official closed-loop evaluation are still open.
 
+Use separate training and validation manifests for held-out evaluation. With MLflow installed, add `--mlflow-uri sqlite:///runs/mlflow.db` to training and run `mlflow ui --backend-store-uri sqlite:///runs/mlflow.db` to view its logs. When configured, training records validation metrics, prediction videos, and epoch-boundary progress estimates.
+
 The [training-readiness report](docs/full-training-readiness.md) records the pool audits, GPU pilot conditions, measurements, and remaining gates. For preparation instructions and dependencies, see [compact pool preparation](docs/compact-pool.md) and the [bounded compact-data pilot](docs/compact-training-pilot.md). Real-data preparation requires existing datasets and maps; it is not part of the synthetic quick start.
 
 ## Notebook and references

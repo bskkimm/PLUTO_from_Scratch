@@ -2,7 +2,7 @@
 
 An educational PyTorch implementation of [PLUTO](https://arxiv.org/abs/2404.14327v1), a vector-based autonomous-driving planner. The repository includes a runnable synthetic example, an illustrated walkthrough, and tools for bounded experiments with nuPlan data.
 
-**Status:** This is an incomplete reimplementation, not a checkpoint-compatible port or a reproduction of the paper's results. It has been exercised on synthetic CPU data and in bounded real-scene GPU pilots. Full training, complete feature and model parity, and official nuPlan closed-loop evaluation remain unverified. The comparison targets [official PLUTO revision `b9964b6`](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
+**Status:** This is an incomplete reimplementation, not a checkpoint-compatible port or a reproduction of the paper's results. A 25-epoch real-data training run has completed; complete feature and model parity and official nuPlan closed-loop evaluation remain unverified. The comparison targets [official PLUTO revision `b9964b6`](https://github.com/jchengai/pluto/tree/b9964b649c660f1f4a971d614c66f5992e24c18a).
 
 ## What is here
 
@@ -41,7 +41,13 @@ Use `python -m pluto.train --help` and `python -m pluto.evaluate --help` for com
 
 ## Real-data status
 
-The project has prepared and audited bounded real-data pools and run GPU training, validation, and video-logging pilots. These runs check the data and training pipeline; their losses, open-loop trajectories, and throughput are **diagnostics**, not official planning scores. The heuristic feature builder, local model, loss integration, and evaluation differ from the released system. Full-scale throughput, long-run learning, complete feature parity, and official closed-loop evaluation are still open.
+The `paper_shape` model completed **25 epochs** on 457,069 prepared training scenes, with 2,371 held-out validation scenes, using FP32 on GPU, batch size 8, contrastive learning, and the released-style collision option. The best recorded selected-trajectory open-loop average displacement error (ADE) was **1.232 m at epoch 23**; epoch 25 achieved **1.251 m**. ADE averages position error over valid future points, in metres. These are diagnostics on the prepared validation set, not official nuPlan closed-loop scores. The heuristic feature builder, local model, loss integration, and evaluation differ from the released system.
+
+The trainer retained only the final epoch 25 checkpoint; the epoch 23 best weights were not saved. The three clips below are the recorded **epoch 23** predictions, shown against recorded futures. Each is 10 seconds at 5 Hz; “lateral shift” is not a verified lane change. Run details and hashes are in the [training summary](reports/training-run-summary.json).
+
+| Lane following | Turn | Lateral shift |
+| --- | --- | --- |
+| ![Epoch 23 lane-following prediction](assets/training/lane_following.gif) | ![Epoch 23 turn prediction](assets/training/turn.gif) | ![Epoch 23 lateral-shift prediction](assets/training/lateral_shift.gif) |
 
 Use separate training and validation manifests for held-out evaluation. With MLflow installed, add `--mlflow-uri sqlite:///runs/mlflow.db` to training and run `mlflow ui --backend-store-uri sqlite:///runs/mlflow.db` to view its logs. When configured, training records validation metrics, prediction videos, and epoch-boundary progress estimates.
 

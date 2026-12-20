@@ -42,8 +42,9 @@
     }
   },
   "gifs": {
-    "lane_following.gif": "a5066dd83385e4eb04ce8d8021dc2e0deb953f47120d374ba60553a393581bf3",
-    "lateral_shift.gif": "23baba5aabac9bcc895b622061168d452b4a08da78629a7977edc18979458365",
-    "turn.gif": "46d850a316a8c6b8606260a98ffd814b2f17b0f5dffd338a8fbec7c1daf36bac"
-  }
+    "lane_following.gif": "3e0c6a489fddb8346fbc44557c0ad00744c09149f2719b4e3bd1f5489a79aaea",
+    "lateral_shift.gif": "02091b129ddbdf23dfac11024dab23843dd51d6a5d20415aa0ce2f4e238e64f9",
+    "turn.gif": "44e2e9be7da968ed786b7579012f4e79da80dd04dd25d1bbc943cfee96880350"
+  },
+  "gif_epoch": 25
 }

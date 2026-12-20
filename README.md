@@ -43,11 +43,11 @@ Use `python -m pluto.train --help` and `python -m pluto.evaluate --help` for com
 
 The `paper_shape` model completed **25 epochs** on 457,069 prepared training scenes, with 2,371 held-out validation scenes, using FP32 on GPU, batch size 8, contrastive learning, and the released-style collision option. The best recorded selected-trajectory open-loop average displacement error (ADE) was **1.232 m at epoch 23**; epoch 25 achieved **1.251 m**. ADE averages position error over valid future points, in metres. These are diagnostics on the prepared validation set, not official nuPlan closed-loop scores. The heuristic feature builder, local model, loss integration, and evaluation differ from the released system.
 
-The trainer retained only the final epoch 25 checkpoint; the epoch 23 best weights were not saved. The three clips below are the recorded **epoch 23** predictions, shown against recorded futures. Each is 10 seconds at 5 Hz; “lateral shift” is not a verified lane change. Run details and hashes are in the [training summary](reports/training-run-summary.json).
+The trainer retained only the final epoch 25 checkpoint; the epoch 23 best weights were not saved. The three clips below show **epoch 25** predictions from the retained checkpoint against recorded futures. Each is 10 seconds at 5 Hz; “lateral shift” is not a verified lane change. Run details and hashes are in the [training summary](reports/training-run-summary.json).
 
 | Lane following | Turn | Lateral shift |
 | --- | --- | --- |
-| ![Epoch 23 lane-following prediction](assets/training/lane_following.gif) | ![Epoch 23 turn prediction](assets/training/turn.gif) | ![Epoch 23 lateral-shift prediction](assets/training/lateral_shift.gif) |
+| ![Epoch 25 lane-following prediction](assets/training/lane_following.gif) | ![Epoch 25 turn prediction](assets/training/turn.gif) | ![Epoch 25 lateral-shift prediction](assets/training/lateral_shift.gif) |
 
 Use separate training and validation manifests for held-out evaluation. With MLflow installed, add `--mlflow-uri sqlite:///runs/mlflow.db` to training and run `mlflow ui --backend-store-uri sqlite:///runs/mlflow.db` to view its logs. When configured, training records validation metrics, prediction videos, and epoch-boundary progress estimates.
 
